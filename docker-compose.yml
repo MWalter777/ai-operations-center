@@ -1,0 +1,43 @@
+services:
+  api:
+    image: python:3.12-slim
+    container_name: aoc-api
+    working_dir: /app
+    command: >
+      sh -c "pip install --no-cache-dir -r requirements.txt &&
+             uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
+    ports:
+      - '8000:8000'
+    volumes:
+      - ./apps/api:/app
+      - ./core:/app/core
+      - ./workspace:/app/workspace
+      - ./storage:/app/storage
+    environment:
+      PYTHONUNBUFFERED: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    restart: unless-stopped
+
+  web:
+    image: node:22-bookworm-slim
+    container_name: aoc-web
+    working_dir: /app
+    command: >
+      sh -c "corepack enable &&
+             pnpm install &&
+             pnpm dev --host 0.0.0.0"
+    ports:
+      - '5173:5173'
+    volumes:
+      - ./apps/web:/app
+      - web_node_modules:/app/node_modules
+      - pnpm_store:/pnpm/store
+    environment:
+      CHOKIDAR_USEPOLLING: 'true'
+      COREPACK_HOME: /pnpm/corepack
+      PNPM_HOME: /pnpm
+    restart: unless-stopped
+
+volumes:
+  web_node_modules:
+  pnpm_store:
