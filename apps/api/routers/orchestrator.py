@@ -28,6 +28,7 @@ async def orchestrator_error_handler(_: Request, exc: Exception) -> JSONResponse
                 "message": exc.message,
                 "provider": exc.provider,
                 "details": exc.details,
+                "attempts": exc.attempts,
             }
         },
     )

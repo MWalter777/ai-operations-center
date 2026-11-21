@@ -8,6 +8,7 @@ from core.model_gateway import (
     ModelProvider,
     ProviderRegistry,
     Role,
+    Usage,
 )
 from core.model_gateway.providers import MockProvider
 
@@ -22,17 +23,35 @@ class ExplodingProvider(ModelProvider):
 
 
 class ScriptedProvider(ModelProvider):
-    """Returns whatever ``content`` a test sets and records the last request."""
+    """Returns scripted output and records every request.
+
+    Set ``content`` for a fixed reply, or queue per-call replies in ``responses``
+    (consumed in order; an Exception instance is raised instead of returned).
+    Once the queue is empty, ``content`` is used.
+    """
 
     name = "scripted"
 
     def __init__(self) -> None:
         self.content = ""
-        self.last_request: GenerateRequest | None = None
+        self.responses: list[str | Exception] = []
+        self.requests: list[GenerateRequest] = []
+
+    @property
+    def last_request(self) -> GenerateRequest | None:
+        return self.requests[-1] if self.requests else None
 
     async def generate(self, request: GenerateRequest) -> GenerateResponse:
-        self.last_request = request
-        return GenerateResponse(provider=self.name, model=request.model, content=self.content)
+        self.requests.append(request)
+        reply = self.responses.pop(0) if self.responses else self.content
+        if isinstance(reply, Exception):
+            raise reply
+        return GenerateResponse(
+            provider=self.name,
+            model=request.model,
+            content=reply,
+            usage=Usage(input_tokens=10, output_tokens=len(reply.split())),
+        )
 
 
 @pytest.fixture

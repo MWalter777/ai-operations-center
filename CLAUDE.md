@@ -27,7 +27,9 @@ AI Operations Center: an autonomous AI agent orchestration platform, at an early
   - `errors.py`: orchestrator errors.
   - The orchestrator talks to models only through the gateway. Gateway errors propagate unchanged, and the orchestrator's own errors map to 502 in `apps/api/routers/orchestrator.py`.
   - `get_orchestrator` depends on `get_model_gateway`, so overriding the gateway in tests also covers the orchestrator.
-  - Tests use the `scripted` provider from `tests/conftest.py`, which returns exact model output set by the test.
+  - Self-repair: `Orchestrator.create_plan` makes at most one repair call, and only when `_parse_plan` raises an `OrchestratorError`. `ModelGatewayError`s are never caught there.
+  - The repair reuses `SYSTEM_PROMPT`, and its user message comes from `build_repair_prompt`, which puts the untrusted previous output and the errors inside escaped `<previous_output>` / `<validation_errors>` blocks.
+  - Tests use the `scripted` provider from `tests/conftest.py`. Set `content` for a fixed reply, or queue per-call replies (strings, or exceptions to raise) in `responses`. `requests` records every call.
 - `workspace/`, `storage/`: runtime data directories mounted into the API container.
 
 ## Running

@@ -110,4 +110,9 @@ class PlanResponse(BaseModel):
     plan: ExecutionPlan
     provider: str
     model: str
-    usage: Usage
+    usage: Usage = Field(description="Summed across every model call, repair included.")
+    attempts: int = Field(default=1, ge=1, le=2, description="Model calls made: 1, or 2 with a repair.")
+    repair_attempted: bool = False
+    repair_succeeded: bool | None = Field(
+        default=None, description="null when no repair was needed."
+    )

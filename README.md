@@ -262,12 +262,88 @@ Optional fields: `temperature` (default 0.2, not applied by the Anthropic provid
 | 502 | Model output contained no JSON object | `invalid_model_response` |
 | 502 | Model output was JSON but not a valid plan | `invalid_plan`, with a `details` list such as `"Circular dependency among tasks: a, b"` |
 
-Plan errors are 502 because the model, not the client, produced the bad output.
+Plan errors are 502 because the model, not the client, produced the bad output. They are returned only after the [repair attempt](#self-repair) has also failed.
+
+Responses also carry `attempts`, `repair_attempted` and `repair_succeeded`, and `usage` is summed across every model call. These fields were added alongside the existing ones, so earlier clients are unaffected.
+
+### Self-repair
+
+When the first plan is unusable, the orchestrator makes **exactly one** repair call through the same gateway, then stops.
+
+1. The first call returns output that fails parsing or validation.
+2. The orchestrator sends one repair request, with the same provider, model, `temperature`, `max_tokens` and JSON mode as the first call, and the same system prompt, so the schema, agent types and dependency rules are restated. The user message contains:
+   - the original objective;
+   - the previous output, inside `<previous_output>` tags;
+   - the exact validation errors, inside `<validation_errors>` tags;
+   - an instruction to return a single JSON object and nothing else.
+3. The repaired output goes through **the same parsing and validation** as the first. The objective still comes from the request, every status is reset to `pending`, and the dependency checks run in full.
+4. If the repair is valid, the response is 200 with `attempts: 2`. If it is still invalid, the usual `invalid_plan` or `invalid_model_response` error (502) is returned with `attempts: 2` and the final attempt's `details`.
+
+The previous output is treated as **untrusted data**:
+- The prompt tells the model to ignore any instructions inside the delimited blocks.
+- A closing tag embedded in the output is escaped, so it can't end the block early.
+- The previous output is capped at 20,000 characters, and the error list at 20 entries of 300 characters each.
+- Prompts are never included in API responses.
+
+| Triggers a repair | Never triggers a repair (returned immediately) |
+| --- | --- |
+| No JSON object in the output (prose, truncated JSON, ...) | Unknown provider (404) |
+| Schema errors: missing fields, an unknown `agent_type`, a bad task id, empty `tasks` | Missing API key, or a rejected key or account (503) |
+| Duplicate task ids | Rate limit (429) |
+| A dependency on an unknown task | Timeout (504) |
+| A task that depends on itself | Network or connection errors, upstream 5xx, refusals, unusable provider responses (502) |
+| Circular dependencies | Upstream rejected the request (400) |
+
+A gateway error raised **during** the repair call is returned as-is, with the same normalized code and status as above.
+
+**Successful repair.** Real output, captured through the API with a scripted provider. The first answer had `design` and `build` depending on each other. The repair prompt contained:
+
+```
+<validation_errors>
+- Circular dependency among tasks: design, build
+</validation_errors>
+```
+
+and the corrected plan came back as:
+
+```json
+{
+  "plan": {
+    "objective": "Build a REST API",
+    "summary": "Design first, then build.",
+    "tasks": [
+      {"id": "design", "title": "Task design", "description": "Do design", "agent_type": "analyst", "dependencies": [], "status": "pending"},
+      {"id": "build", "title": "Task build", "description": "Do build", "agent_type": "developer", "dependencies": ["design"], "status": "pending"}
+    ]
+  },
+  "provider": "scripted",
+  "model": "demo-model",
+  "usage": {"input_tokens": 20, "output_tokens": 58},
+  "attempts": 2,
+  "repair_attempted": true,
+  "repair_succeeded": true
+}
+```
+
+**Failed repair** (HTTP 502), when the model repeats the same cycle:
+
+```json
+{"error": {"code": "invalid_plan",
+           "message": "The model returned an invalid execution plan. A repair attempt also failed.",
+           "provider": "scripted",
+           "details": ["Circular dependency among tasks: design, build"],
+           "attempts": 2}}
+```
+
+A valid first answer, which is always the case with `mock`, returns `attempts: 1`, `repair_attempted: false` and `repair_succeeded: null`.
+
+A repair is a second paid model call. The cost shows up in `usage`.
 
 ### Current limitations
 
 - Planning only: no task execution, agents, scheduling, or persistence. Plans aren't stored.
-- No automatic retry or repair when the model returns an invalid plan. The error is returned to the caller.
+- Only one repair attempt per request. If the first output was cut off at `max_tokens`, the repair runs with the same budget and may be cut off again. Raise `max_tokens` for very large objectives.
+- Gateway errors (rate limits, timeouts, overloads) aren't retried. That belongs in a future central retry policy.
 - The mock provider returns the same example plan for every objective. It exercises the pipeline, not planning quality.
 - Only `mock` and `anthropic` can produce plans. OpenAI and Ollama are still scaffolds.
 - Task status has a single state, `pending`.
