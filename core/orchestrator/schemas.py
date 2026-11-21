@@ -101,7 +101,9 @@ class PlanRequest(BaseModel):
     provider: str = Field(min_length=1)
     model: str = Field(min_length=1)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
-    max_tokens: int = Field(default=2048, gt=0, le=200_000)
+    # Generous default: on current Claude models thinking tokens count toward
+    # max_tokens, so a tight cap can truncate the plan. Only used tokens are billed.
+    max_tokens: int = Field(default=16_000, gt=0, le=200_000)
 
 
 class PlanResponse(BaseModel):

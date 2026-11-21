@@ -42,7 +42,8 @@ async def test_keyed_providers_require_api_key(monkeypatch, provider_cls, env_va
         await provider_cls().generate(make_request(provider=provider_cls.name))
 
 
-@pytest.mark.parametrize("provider", [AnthropicProvider(api_key="test"), OpenAIProvider(api_key="test"), OllamaProvider()])
+# Anthropic is implemented now; its HTTP behavior is covered in test_anthropic.py.
+@pytest.mark.parametrize("provider", [OpenAIProvider(api_key="test"), OllamaProvider()])
 async def test_scaffolded_providers_are_not_implemented_yet(provider):
     with pytest.raises(ProviderNotImplementedError):
         await provider.generate(make_request(provider=provider.name))

@@ -15,7 +15,11 @@ AI Operations Center: an autonomous AI agent orchestration platform, at an early
   - The gateway turns any non-`ModelGatewayError` exception from a provider into `ProviderError`.
   - The router maps each `ModelGatewayError` subclass to an HTTP status through the `ERROR_STATUS` dict. Add new error types there.
   - The app builds the gateway once as `app.state.model_gateway` in `main.py`. Endpoints receive it through the `get_model_gateway` dependency, and tests override that dependency.
-  - Only `mock` makes real responses. `anthropic`, `openai` and `ollama` build payloads (`build_payload`) but raise `ProviderNotImplementedError`.
+  - `mock` and `anthropic` are working providers. `openai` and `ollama` build payloads (`build_payload`) but raise `ProviderNotImplementedError`.
+  - `anthropic` makes raw `httpx` calls to `/v1/messages` with `anthropic-version: 2026-10-21`. It never sends `temperature`, because that API version rejects it on every model.
+  - Its tests inject `httpx.MockTransport` through the `transport=` constructor argument. No test may hit the real API, even when a key is set.
+  - Upstream failures map to the `Provider*Error` subclasses in `base.py`, and their HTTP statuses live in `ERROR_STATUS` in `routers/models.py`. A subclass without an entry inherits its parent's status (the handler walks the MRO).
+  - Anthropic config comes from env vars. `docker-compose.yml` passes them through from `./.env`, which git ignores; `.env.example` is the template. Env changes need `docker compose up -d api`, because `restart` does not reload them.
   - `GenerateRequest.response_format="json"` requests structured output. In JSON mode the mock returns the last ` ```json ` block in the system messages, which is how the orchestrator's example plan becomes the mock's answer.
 - `core/orchestrator/` takes an objective and produces a validated `ExecutionPlan`.
   - `planner.py`: prompt, call through `ModelGateway`, JSON extraction.

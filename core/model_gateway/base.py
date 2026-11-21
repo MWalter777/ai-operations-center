@@ -36,10 +36,48 @@ class ProviderNotImplementedError(ModelGatewayError):
     code = "provider_not_implemented"
 
 
+class ProviderAuthenticationError(ProviderNotConfiguredError):
+    """The upstream API rejected the configured credentials (401/403)."""
+
+    code = "provider_authentication_failed"
+
+
 class ProviderError(ModelGatewayError):
     """The provider failed while handling a request."""
 
     code = "provider_error"
+
+
+class ProviderBadRequestError(ProviderError):
+    """The upstream API rejected the request itself (bad model id, too large, ...)."""
+
+    code = "provider_bad_request"
+
+
+class ProviderRateLimitError(ProviderError):
+    code = "provider_rate_limited"
+
+    def __init__(
+        self, message: str, *, provider: str | None = None, retry_after: str | None = None
+    ) -> None:
+        super().__init__(message, provider=provider)
+        self.retry_after = retry_after
+
+
+class ProviderTimeoutError(ProviderError):
+    code = "provider_timeout"
+
+
+class ProviderInvalidResponseError(ProviderError):
+    """The upstream API answered, but not in the shape the provider expects."""
+
+    code = "provider_invalid_response"
+
+
+class ProviderRefusalError(ProviderError):
+    """The model declined to answer (a safety refusal)."""
+
+    code = "provider_refusal"
 
 
 class ModelProvider(ABC):

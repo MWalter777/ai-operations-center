@@ -41,11 +41,11 @@ providers/{mock,anthropic,openai,ollama}.py   each translates GenerateRequest â†
 | Name | Status | Configuration |
 | --- | --- | --- |
 | `mock` | Working. Echoes the last user message, counts tokens by words. No network, no cost. | none |
-| `anthropic` | Scaffold: builds the Messages API payload (system prompt lifted to `system`), no calls yet. | `ANTHROPIC_API_KEY` |
+| `anthropic` | **Working.** Real calls to the Claude Messages API. See [Anthropic (Claude)](#anthropic-claude). | `ANTHROPIC_API_KEY` |
 | `openai` | Scaffold: builds the Chat Completions payload, no calls yet. | `OPENAI_API_KEY` |
 | `ollama` | Scaffold: builds the `/api/chat` payload, no calls yet. | `OLLAMA_BASE_URL` (default `http://localhost:11434`) |
 
-Scaffolded providers return **503** when their key is missing and **501** otherwise, until their HTTP calls are implemented.
+The OpenAI and Ollama scaffolds return **503** when their key is missing and **501** otherwise, until their HTTP calls are implemented.
 
 ### Adding a provider
 
@@ -112,9 +112,98 @@ Request rules: `messages` is non-empty and each `role` is `system`, `user` or `a
 | 200 | Success | `GenerateResponse` |
 | 404 | Unknown provider | `{"error": {"code": "provider_not_found", "message": ..., "provider": ...}}` |
 | 422 | Invalid request body | FastAPI validation detail |
-| 501 | Provider not implemented yet | `error.code = "provider_not_implemented"` |
-| 502 | Provider failed | `error.code = "provider_error"` |
-| 503 | Provider missing configuration | `error.code = "provider_not_configured"` |
+| 400 | The upstream API rejected the request, e.g. an unknown model id or `max_tokens` above the model's limit | `provider_bad_request` |
+| 429 | Upstream rate limit. A `Retry-After` header is passed through when the upstream API sent one. | `provider_rate_limited` |
+| 501 | Provider not implemented yet | `provider_not_implemented` |
+| 502 | Provider failed: an upstream 5xx or overload, a connection error, an unusable response, or a model refusal | `provider_error`, `provider_invalid_response`, `provider_refusal` |
+| 503 | Provider missing configuration, or the upstream API rejected the key or the account | `provider_not_configured`, `provider_authentication_failed` |
+| 504 | Upstream timeout | `provider_timeout` |
+
+Every error body has the same shape, `{"error": {"code", "message", "provider"}}`. Messages never contain API keys or request headers.
+
+## Anthropic (Claude)
+
+The `anthropic` provider (`core/model_gateway/providers/anthropic.py`) calls `POST https://api.anthropic.com/v1/messages` directly with `httpx`. It sends the `x-api-key` and `anthropic-version: 2026-10-21` headers. The orchestrator and the API don't know anything about Anthropic. They only see the gateway's normalized response.
+
+> **Billing:** Claude API usage is billed per token to your Anthropic Console account. It is **separate from a Claude.ai Pro, Max or Team subscription**, which does not include API credits. Check current prices before running large workloads.
+
+### Setup
+
+1. **Get an API key.** Sign in at [platform.claude.com](https://platform.claude.com), add billing or credits, then create a key under **Settings â†’ API keys**. The key starts with `sk-ant-`.
+2. **Set it locally.** At the repo root, copy the template and paste your key:
+
+   ```sh
+   cp .env.example .env
+   # edit .env:  ANTHROPIC_API_KEY=sk-ant-...
+   ```
+
+   Git ignores `.env`, so never commit your key and never put it in `.env.example`. Docker Compose reads `./.env` automatically and passes the variable to the API container. A variable exported in your shell works too, and the shell value takes precedence over `.env`.
+3. **Recreate the API container** so it picks up the new environment. `docker compose restart` does **not** reload environment variables.
+
+   ```sh
+   docker compose up -d api
+   ```
+
+4. **Check the key is visible without printing it:**
+
+   ```sh
+   docker compose exec api sh -c '[ -n "$ANTHROPIC_API_KEY" ] && echo set || echo missing'
+   ```
+
+Optional settings (`.env.example` lists them all):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ANTHROPIC_TIMEOUT_SECONDS` | `180` | Read timeout per request. The connect timeout is fixed at 10s. |
+| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | Send requests through a proxy or gateway instead. |
+| `ANTHROPIC_REFUSAL_FALLBACK` | `true` | Server-side refusal fallback (below). Set to `false` to turn it off. |
+
+### Plan with Claude
+
+```sh
+curl -X POST http://localhost:8000/api/v1/orchestrator/plan \
+  -H 'Content-Type: application/json' \
+  -d '{
+        "objective": "Build a scalable REST API for a task management application",
+        "provider": "anthropic",
+        "model": "claude-opus-5-5"
+      }'
+```
+
+`model` is any Claude model id your account can use, for example `claude-opus-5-5`, `claude-sonnet-5-5` or `claude-haiku-5-5`. The response has the same shape as with `mock`. `usage` holds the real token counts and `model` names the model that actually answered.
+
+### Keep using `mock`
+
+Nothing changes for `mock`. It needs no key and costs nothing, and the tests use only `mock` and mocked HTTP. Without a key, requests to `anthropic` return **503** `provider_not_configured`, and every other provider keeps working.
+
+### How requests are mapped
+
+- **System messages** are joined into the Messages API's top-level `system` field. The other messages are sent in order.
+- **`temperature` is not sent.** API version `2026-10-21` rejects `temperature`, `top_p` and `top_k` with a 400 on every model, and Claude 4.7 and later reject them on any version. The field stays in the gateway contract for other providers. Anthropic responses list it under `metadata.ignored_parameters`.
+- **`max_tokens`** is passed through. Current Claude models think before answering, and thinking tokens count toward `max_tokens`. That's why the orchestrator's default is 16000. Only the tokens actually generated are billed.
+- **`response_format: "json"`** adds nothing to the request. JSON output comes from the prompt, and the orchestrator parses and validates it as it does for every provider.
+- **Response:** the text blocks are concatenated, and thinking and other blocks are skipped. `stop_reason` maps to `finish_reason` (`end_turn` becomes `stop`, `max_tokens` becomes `length`). `usage.input_tokens` includes cached tokens, with the breakdown in `metadata`. `metadata` also carries the message `id` and the `request_id`.
+- **Refusals:** a safety refusal (`stop_reason: "refusal"`) becomes `provider_refusal` (502). For `claude-opus-5-5`, `claude-opus-5`, `claude-sonnet-5-5` and `claude-fable-5-1`, the provider opts into Anthropic's server-side fallback (`fallbacks: "default"`), so a declined request is re-run on a recommended fallback model within the same call. When that happens, `metadata.fallback_used` is `true` and `model` names the model that answered.
+- **Error mapping** (no automatic retries):
+
+  | Upstream | Gateway error | HTTP |
+  | --- | --- | --- |
+  | 401, 403 | `provider_authentication_failed` | 503 |
+  | 402 (billing) | `provider_not_configured` | 503 |
+  | 400, 404, 413 | `provider_bad_request` | 400 |
+  | 429 | `provider_rate_limited`, with `Retry-After` passed through | 429 |
+  | 500, 529 and other 5xx; connection errors | `provider_error` | 502 |
+  | Timeout | `provider_timeout` | 504 |
+  | Non-JSON body, missing `content`, no text | `provider_invalid_response` | 502 |
+
+  Authentication errors never echo Anthropic's message. Other errors include Anthropic's error message, cut to 300 characters, and the `request-id`.
+
+### Limitations
+
+- No retries or backoff yet. A 429 or 529 goes straight back to the caller.
+- No streaming. Each request waits for the full response, so long outputs at a high `max_tokens` can take minutes. Raise `ANTHROPIC_TIMEOUT_SECONDS` if needed.
+- No tools, images, prompt caching or effort control yet. The gateway contract carries plain text messages only.
+- A new HTTP connection is opened for each request.
 
 ## Orchestrator
 
@@ -144,7 +233,7 @@ curl -X POST http://localhost:8000/api/v1/orchestrator/plan \
       }'
 ```
 
-Optional fields: `temperature` (default 0.2) and `max_tokens` (default 2048). Response with the mock provider, abbreviated:
+Optional fields: `temperature` (default 0.2, not applied by the Anthropic provider) and `max_tokens` (default 16000, which leaves room for model thinking). To plan with Claude, see [Plan with Claude](#plan-with-claude). Response with the mock provider, abbreviated:
 
 ```json
 {
@@ -169,7 +258,7 @@ Optional fields: `temperature` (default 0.2) and `max_tokens` (default 2048). Re
 | --- | --- | --- |
 | 200 | Valid plan | n/a |
 | 422 | Invalid request (empty objective, missing provider or model, ...) | FastAPI validation detail |
-| 404 / 501 / 502 / 503 | Model Gateway errors, same as `/models/generate` | `provider_not_found`, `provider_not_implemented`, `provider_error`, `provider_not_configured` |
+| 400 / 404 / 429 / 501 / 502 / 503 / 504 | Model Gateway errors, same as `/models/generate` | `provider_*` codes, see the table above |
 | 502 | Model output contained no JSON object | `invalid_model_response` |
 | 502 | Model output was JSON but not a valid plan | `invalid_plan`, with a `details` list such as `"Circular dependency among tasks: a, b"` |
 
@@ -180,7 +269,7 @@ Plan errors are 502 because the model, not the client, produced the bad output.
 - Planning only: no task execution, agents, scheduling, or persistence. Plans aren't stored.
 - No automatic retry or repair when the model returns an invalid plan. The error is returned to the caller.
 - The mock provider returns the same example plan for every objective. It exercises the pipeline, not planning quality.
-- Real providers are still scaffolds, so the only provider that can produce a plan today is `mock`.
+- Only `mock` and `anthropic` can produce plans. OpenAI and Ollama are still scaffolds.
 - Task status has a single state, `pending`.
 
 ## Tests
