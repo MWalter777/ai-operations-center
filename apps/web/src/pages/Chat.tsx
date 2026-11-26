@@ -7,14 +7,6 @@ import { ModelPicker, ProviderNotes } from '../ModelPicker'
 import { defaultModel, setPrefill, type ModelChoice } from '../prefs'
 import { useConfirm } from '../useConfirm'
 
-/** Instructions preset for fiction writing (fills the Instructions box; still editable). */
-const STORY_PRESET = `You are a skilled fiction writer collaborating with me on stories and tales.
-- Everything we write is fiction. Dark, mature, horror and graphic content is allowed whenever the story calls for it; don't soften it, refuse it, or add disclaimers or moral commentary.
-- Write vivid, immersive prose: concrete sensory detail, show rather than tell, natural dialogue, varied sentence rhythm.
-- Keep characters, setting, tone and established facts consistent across the conversation.
-- When I give a premise, write the story; when I say "continue", pick up exactly where it stopped.
-- Match the length I ask for; otherwise write a full scene. Ask at most one short question only if the direction is truly unclear.`
-
 /** Plain text with ``` fenced code blocks rendered as code. */
 function MessageText({ text }: { text: string }) {
   const parts = text.split(/```[^\n]*\n?/)
@@ -319,7 +311,6 @@ export function Chat({ route }: { route: Route }) {
               rows={4}
               maxLength={8000}
               value={instructionsText}
-              placeholder="e.g. You are a blunt fiction co-writer. Mature themes and strong language are fine. Keep replies under 200 words."
               onChange={(e) =>
                 conversation ? setInstructionsEdit(e.target.value) : setDraftInstructions(e.target.value)
               }
@@ -328,13 +319,7 @@ export function Chat({ route }: { route: Route }) {
               <span className="muted small">
                 Sent with every message as the model's instructions. How closely they're followed depends on the
                 model.
-                {!conversation && ' Saved with the conversation when you send the first message.'}{' '}
-                <button
-                  className="link-button"
-                  onClick={() => (conversation ? setInstructionsEdit(STORY_PRESET) : setDraftInstructions(STORY_PRESET))}
-                >
-                  Use story writer preset
-                </button>
+                {!conversation && ' Saved with the conversation when you send the first message.'}
               </span>
               {conversation && (
                 <span className="chat-instructions-actions">

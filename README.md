@@ -128,7 +128,7 @@ Try it:
 1. **Chat**: choose **Ollama (local)** and a model, then send a message. The reply streams in. **Instructions** in the chat header sets a persona, tone or rules for that conversation.
 2. **+ New project**: describe an objective, **Generate plan**, review it, **Approve & run**, and watch it live.
 
-`dolphin3` is a community fine-tune of Llama 3.1 8B trained to refuse less. `huihui_ai/dolphin3-abliterated:8b` is the same model with its refusal behaviour removed from the weights ("abliterated"), so it handles mature or sensitive themes that the others decline. **Stheno v3.2** (Sao10K, Llama 3 8B, pulled from Hugging Face) is tuned for fiction and roleplay, including dark, horror and mature stories; the **Story writer** preset under **Instructions** sets it up for that. Their output is unfiltered, so judge it accordingly. Ollama models are text only: agents can't write files or run tests with them. That needs an Anthropic or OpenAI key.
+`dolphin3` is a community fine-tune of Llama 3.1 8B trained to refuse less. `huihui_ai/dolphin3-abliterated:8b` is the same model with its refusal behaviour removed from the weights ("abliterated"), so it handles mature or sensitive themes that the others decline. **Stheno v3.2** (Sao10K, Llama 3 8B, pulled from Hugging Face) is tuned for fiction and roleplay, including dark, horror and mature stories. Their output is unfiltered, so judge it accordingly. Ollama models are text only: agents can't write files or run tests with them. That needs an Anthropic or OpenAI key.
 
 ### 6. Verify (optional)
 
