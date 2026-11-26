@@ -61,6 +61,12 @@ class ProjectBusyError(OrchestratorError):
     code = "project_busy"
 
 
+class ExecutionActiveError(OrchestratorError):
+    """The execution is still running; cancel it (and let it finish) before deleting."""
+
+    code = "execution_active"
+
+
 class PlanDraftNotFoundError(OrchestratorError):
     """The approved plan id is unknown, expired, already used, or lost on restart."""
 

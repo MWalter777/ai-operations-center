@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 from core.model_gateway import Usage
 from core.tools import ToolInvocation
 
-from .errors import ExecutionNotFoundError, ProjectNotFoundError
+from .errors import ExecutionActiveError, ExecutionNotFoundError, ProjectBusyError, ProjectNotFoundError
 from .schemas import AgentType, PlanRequest, PlanResponse, TaskStatus
 
 MAX_CONCURRENCY_LIMIT = 10
@@ -456,6 +456,41 @@ class ExecutionRegistry:
             self._names[project_id] = name
         return self.project(project_id)
 
+    # --- deletion -------------------------------------------------------------------
+    # Active executions are never deleted: the engine still mutates and saves them.
+
+    def delete_execution(self, execution_id: str) -> Execution:
+        """Remove one finished execution. Returns it. If it was the project's last
+        execution, the project's name goes too (the caller removes its workspace)."""
+        execution = self.get(execution_id)
+        if execution.status in ACTIVE_STATUSES:
+            raise ExecutionActiveError(
+                f"Execution '{execution_id}' is still {execution.status.value}. Cancel it first."
+            )
+        self._items.pop(execution_id, None)
+        if self.store is not None:
+            self.store.delete_execution(execution_id)
+        if not self.project_history(execution.project_id):
+            self._forget_project(execution.project_id)
+        return execution
+
+    def delete_project(self, project_id: str) -> builtins.list[Execution]:
+        """Remove every execution of an idle project and its name. Returns them."""
+        history = self.project_history(project_id)
+        if not history:
+            raise ProjectNotFoundError(f"Project '{project_id}' was not found.")
+        if any(e.status in ACTIVE_STATUSES for e in history):
+            raise ProjectBusyError("A run of this project is in progress. Cancel it or wait for it to finish.")
+        for e in history:
+            self._items.pop(e.execution_id, None)
+        self._forget_project(project_id)
+        return history
+
+    def _forget_project(self, project_id: str) -> None:
+        if self.store is not None:
+            self.store.delete_project(project_id)
+        self._names.pop(project_id, None)
+
     def _project_names(self, ids: builtins.list[str]) -> dict[str, str]:
         if self.store is not None:
             return self.store.project_names(ids)
@@ -482,3 +517,5 @@ class ExecutionStoreProtocol:  # pragma: no cover - typing helper
     def project_ids(self, limit: int, offset: int) -> tuple[builtins.list[str], int]: ...
     def project_names(self, ids: builtins.list[str]) -> dict[str, str]: ...
     def set_project_name(self, project_id: str, name: str) -> None: ...
+    def delete_execution(self, execution_id: str) -> None: ...
+    def delete_project(self, project_id: str) -> None: ...

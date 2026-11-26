@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from core.model_gateway import ModelGateway, Usage
 from core.orchestrator import (
     Execution,
+    ExecutionActiveError,
     ExecutionAlreadyStartedError,
     ExecutionEngine,
     ExecutionManager,
@@ -48,6 +49,7 @@ ERROR_STATUS: dict[type[OrchestratorError], int] = {
     ExecutionNotActiveError: status.HTTP_409_CONFLICT,
     ProjectNotFoundError: status.HTTP_404_NOT_FOUND,
     ProjectBusyError: status.HTTP_409_CONFLICT,
+    ExecutionActiveError: status.HTTP_409_CONFLICT,
 }
 
 PREVIEW_MAX_CHARS = 200_000
@@ -414,11 +416,48 @@ def download(workspace: Workspace, path: str) -> Response:
 _FILE_ERROR_STATUS = {"file_not_found": 404, "file_too_large": 413}
 
 
+def remove_file(workspace: Workspace, path: str) -> Response:
+    """Delete one workspace file (same path validation as reads)."""
+    try:
+        workspace.delete_file(path)
+    except ToolError as exc:
+        return _error(_FILE_ERROR_STATUS.get(exc.code, 400), exc.code, exc.message)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def forget_project_data(request: Request, project_id: str, workspace_root: Path) -> None:
+    """After a project's last execution is deleted: remove its workspace files and
+    detach conversations that used it as context."""
+    if is_valid_execution_id(project_id):
+        Workspace(workspace_root, project_id).delete_all()
+    chat_store = getattr(request.app.state, "chat_store", None)
+    if chat_store is not None:
+        chat_store.detach_project(project_id)
+
+
 def _read(workspace: Workspace, path: str) -> tuple[str, bytes] | JSONResponse:
     try:
         return workspace.read_bytes(path)
     except ToolError as exc:
         return _error(_FILE_ERROR_STATUS.get(exc.code, 400), exc.code, exc.message)
+
+
+@router.delete("/executions/{execution_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_execution(
+    execution_id: str,
+    request: Request,
+    registry: Annotated[ExecutionRegistry, Depends(get_execution_registry)],
+    workspace_root: Annotated[Path, Depends(get_workspace_root)],
+) -> Response:
+    """Delete one finished run (409 ``execution_active`` while it runs). The
+    project's files stay, unless this was its last run: then the project and its
+    workspace are deleted too."""
+    if not is_valid_execution_id(execution_id):
+        raise ExecutionNotFoundError(f"Execution '{execution_id}' was not found.")
+    execution = registry.delete_execution(execution_id)
+    if not registry.project_history(execution.project_id):
+        forget_project_data(request, execution.project_id, workspace_root)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/executions/{execution_id}/files", response_model=WorkspaceListing)

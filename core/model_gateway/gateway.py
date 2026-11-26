@@ -18,6 +18,18 @@ class ModelGateway:
     def supports_tools(self, provider: str) -> bool:
         return bool(getattr(self.registry.get(provider), "supports_tools", False))
 
+    async def context_window(self, provider: str, model: str) -> int | None:
+        """Tokens a model reads per call, when the provider knows it (local models).
+        None for providers with large, model-specific windows (cloud APIs)."""
+        lookup = getattr(self.registry.get(provider), "context_window", None)
+        if lookup is None:
+            return None
+        try:
+            return await lookup(model)
+        except Exception:  # a status lookup must never break a request
+            logger.warning("Could not read the context window of %s/%s", provider, model)
+            return None
+
     async def stream(self, request: GenerateRequest) -> AsyncIterator[StreamEvent]:
         """Stream text as it is generated. Text and JSON only: tool calls need the
         complete response, so tool requests must use ``generate``. Providers

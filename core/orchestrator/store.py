@@ -147,6 +147,16 @@ class ExecutionStore:
         with self._lock:
             self._conn.execute("INSERT OR REPLACE INTO projects (project_id, name) VALUES (?, ?)", (project_id, name))
 
+    def delete_execution(self, execution_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM executions WHERE execution_id = ?", (execution_id,))
+
+    def delete_project(self, project_id: str) -> None:
+        """Every execution of the project and its name."""
+        with self._lock:
+            self._conn.execute("DELETE FROM executions WHERE project_id = ?", (project_id,))
+            self._conn.execute("DELETE FROM projects WHERE project_id = ?", (project_id,))
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

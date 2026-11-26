@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import type { ExecutionStatus, TaskStatus } from './api/types'
 
 const LABELS: Record<string, string> = {
@@ -106,5 +106,73 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
       </div>
       {actions && <div className="page-actions">{actions}</div>}
     </div>
+  )
+}
+
+/**
+ * In-app confirmation modal (never window.confirm). Uses <dialog> for focus
+ * trapping and Escape; clicking the backdrop or Escape cancels.
+ */
+export function ConfirmDialog({
+  open,
+  title,
+  children,
+  confirmLabel = 'Delete',
+  tone = 'danger',
+  busy = false,
+  error,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean
+  title: string
+  children?: ReactNode
+  confirmLabel?: string
+  tone?: 'danger' | 'primary'
+  busy?: boolean
+  /** Shown inside the modal, e.g. when the action failed. */
+  error?: Error
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const dialog = ref.current
+    if (!dialog) return
+    if (open && !dialog.open) dialog.showModal()
+    if (!open && dialog.open) dialog.close()
+  }, [open])
+
+  return (
+    <dialog
+      ref={ref}
+      className="modal"
+      aria-labelledby="modal-title"
+      onCancel={(e) => {
+        e.preventDefault()
+        if (!busy) onCancel()
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onCancel()
+      }}
+    >
+      {open && (
+        <div className="modal-body">
+          <h2 id="modal-title" className="modal-title">
+            {title}
+          </h2>
+          {children && <div className="modal-text">{children}</div>}
+          {error && <ErrorBox error={error} title="Could not complete this" />}
+          <div className="modal-actions">
+            <button className="btn" onClick={onCancel} disabled={busy} autoFocus>
+              Cancel
+            </button>
+            <button className={`btn ${tone === 'danger' ? 'btn-danger-solid' : 'btn-primary'}`} onClick={onConfirm} disabled={busy}>
+              {busy ? 'Working…' : confirmLabel}
+            </button>
+          </div>
+        </div>
+      )}
+    </dialog>
   )
 }

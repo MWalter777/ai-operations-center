@@ -5,6 +5,7 @@ import { Card, Empty, ErrorBox, PageHeader, Progress, Spinner, StatusBadge } fro
 import { fmtAgo, fmtBytes, fmtDuration, fmtTokens, href, navigate, shortId, useResource, type Route } from '../lib'
 import { Composer } from './Composer'
 import { FileBrowser } from './Files'
+import { useConfirm } from '../useConfirm'
 
 export function NewProject() {
   return (
@@ -26,17 +27,67 @@ export function Projects() {
     pollMs: 4000,
     keepPolling: (d) => d.items.some((p) => p.active),
   })
+  const [confirmDialog, ask] = useConfirm()
+  const [notice, setNotice] = useState<string>()
+
+  const deleteProject = (p: ProjectSummary) =>
+    ask({
+      title: 'Delete project?',
+      body: (
+        <>
+          <strong>{p.name}</strong>: its {p.executions} run{p.executions === 1 ? '' : 's'} and all workspace files are
+          deleted permanently. Chats that used it as context are kept, without the project. This cannot be undone.
+        </>
+      ),
+      action: async () => {
+        await api.deleteProject(p.project_id)
+        page.reload()
+      },
+    })
+  const deleteAll = () =>
+    ask({
+      title: 'Delete all projects?',
+      body: (
+        <>
+          Every project, with all its runs and workspace files, is deleted permanently. Projects with a run in progress
+          are skipped. Chats are kept. This cannot be undone.
+        </>
+      ),
+      confirmLabel: 'Delete all',
+      action: async () => {
+        const result = await api.deleteAllProjects()
+        setNotice(
+          `Deleted ${result.deleted} project${result.deleted === 1 ? '' : 's'}` +
+            (result.skipped_active ? `; ${result.skipped_active} with a run in progress kept.` : '.'),
+        )
+        page.reload()
+      },
+    })
+
   return (
     <>
+      {confirmDialog}
       <PageHeader
         title="Projects"
         subtitle="Each project keeps one workspace and the history of every run. Open one to continue working on it."
         actions={
-          <a className="btn btn-primary" href={href('/projects/new')}>
-            New project
-          </a>
+          <>
+            {page.data && page.data.items.length > 0 && (
+              <button className="btn btn-danger" onClick={deleteAll}>
+                Delete all
+              </button>
+            )}
+            <a className="btn btn-primary" href={href('/projects/new')}>
+              New project
+            </a>
+          </>
         }
       />
+      {notice && (
+        <div className="alert alert-info">
+          <div>{notice}</div>
+        </div>
+      )}
       {page.error && !page.data && <ErrorBox error={page.error} onRetry={page.reload} />}
       {page.loading && <Spinner label="Loading projects…" />}
       {page.data && page.data.items.length === 0 && (
@@ -50,7 +101,7 @@ export function Projects() {
       {page.data && page.data.items.length > 0 && (
         <div className="project-grid">
           {page.data.items.map((p) => (
-            <ProjectCard key={p.project_id} project={p} />
+            <ProjectCard key={p.project_id} project={p} onDelete={() => deleteProject(p)} />
           ))}
         </div>
       )}
@@ -58,8 +109,9 @@ export function Projects() {
   )
 }
 
-function ProjectCard({ project: p }: { project: ProjectSummary }) {
+function ProjectCard({ project: p, onDelete }: { project: ProjectSummary; onDelete: () => void }) {
   return (
+    <div className="card-wrap">
     <a className="project-card" href={href(`/projects/${p.project_id}`)}>
       <div className="project-card-head">
         <strong className="project-name">{p.name}</strong>
@@ -75,6 +127,12 @@ function ProjectCard({ project: p }: { project: ProjectSummary }) {
         <span className="push">{fmtAgo(p.updated_at)}</span>
       </div>
     </a>
+      {!p.active && (
+        <button className="card-delete" title="Delete project" aria-label={`Delete project ${p.name}`} onClick={onDelete}>
+          ×
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -89,6 +147,7 @@ export function ProjectDetailPage({ route }: { route: Route }) {
   })
   const [renaming, setRenaming] = useState<string>()
   const [renameError, setRenameError] = useState<Error>()
+  const [confirmDialog, ask] = useConfirm()
 
   if (detail.error && !detail.data)
     return (
@@ -119,8 +178,40 @@ export function ProjectDetailPage({ route }: { route: Route }) {
   }
   const setTab = (t: Tab) => navigate(`/projects/${id}`, { tab: t === 'work' ? undefined : t })
 
+  const deleteProject = () =>
+    ask({
+      title: 'Delete project?',
+      body: (
+        <>
+          <strong>{project.name}</strong>: its {project.executions} run{project.executions === 1 ? '' : 's'} and{' '}
+          {detail.data?.total_files ?? 0} workspace file{detail.data?.total_files === 1 ? '' : 's'} are deleted
+          permanently. Chats that used it as context are kept, without the project. This cannot be undone.
+        </>
+      ),
+      action: async () => {
+        await api.deleteProject(id)
+        navigate('/projects')
+      },
+    })
+  const deleteRun = (executionId: string, label: string) =>
+    ask({
+      title: 'Delete this run?',
+      body: (
+        <>
+          Run <strong>{label}</strong> (plan, task outputs, report) is deleted permanently. The project's files stay.
+          {executions.length === 1 && ' It is the only run, so the project and its files are deleted too.'}
+        </>
+      ),
+      action: async () => {
+        await api.deleteExecution(executionId)
+        if (executions.length === 1) navigate('/projects')
+        else detail.reload()
+      },
+    })
+
   return (
     <>
+      {confirmDialog}
       <div className="crumbs">
         <a href={href('/projects')}>Projects</a> / <code>{shortId(id)}</code>
       </div>
@@ -158,6 +249,14 @@ export function ProjectDetailPage({ route }: { route: Route }) {
         <div className="page-actions">
           <button className="btn" onClick={() => navigate('/chat', { project: id })}>
             Chat about this project
+          </button>
+          <button
+            className="btn btn-danger"
+            onClick={deleteProject}
+            disabled={project.active}
+            title={project.active ? 'A run is in progress' : 'Delete project'}
+          >
+            Delete project
           </button>
         </div>
       </div>
@@ -197,6 +296,16 @@ export function ProjectDetailPage({ route }: { route: Route }) {
                     </div>
                     {['planning', 'pending', 'running'].includes(e.status) && <Progress value={e.progress} status={e.status} />}
                   </a>
+                  {!['planning', 'pending', 'running'].includes(e.status) && (
+                    <button
+                      className="card-delete"
+                      title="Delete run"
+                      aria-label={`Delete run ${executions.length - i}`}
+                      onClick={() => deleteRun(e.execution_id, `#${executions.length - i}`)}
+                    >
+                      ×
+                    </button>
+                  )}
                 </li>
               ))}
             </ol>
@@ -205,7 +314,7 @@ export function ProjectDetailPage({ route }: { route: Route }) {
       )}
       {tab === 'files' && (
         <Card title="Workspace files">
-          <FileBrowser scope="projects" id={id} live={project.active} />
+          <FileBrowser scope="projects" id={id} live={project.active} onChange={detail.reload} />
         </Card>
       )}
     </>

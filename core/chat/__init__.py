@@ -13,6 +13,7 @@ from .service import (
     ConversationNotFoundError,
     ConversationPage,
     ConversationSummary,
+    MessageTooLongError,
 )
 from .store import ChatStore
 
@@ -26,4 +27,5 @@ __all__ = [
     "ConversationNotFoundError",
     "ConversationPage",
     "ConversationSummary",
+    "MessageTooLongError",
 ]

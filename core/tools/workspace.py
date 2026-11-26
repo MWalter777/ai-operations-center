@@ -17,6 +17,7 @@ deletes files, executes anything, or returns host paths.
 import hashlib
 import os
 import re
+import shutil
 import stat
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -271,6 +272,30 @@ class Workspace:
 
     def file_count(self) -> int:
         return len(self.list_files())
+
+    # --- deletion (API only; agents have no delete tool) --------------------------------
+
+    def delete_file(self, path: str) -> str:
+        """Delete one regular file (validated like a read) and any directories it
+        leaves empty. Returns the normalized relative path."""
+        relative, target = self._existing_file(path)
+        target.unlink()
+        parent = target.parent
+        while parent != self.directory and self._inside(parent):
+            try:
+                parent.rmdir()  # only succeeds when empty
+            except OSError:
+                break
+            parent = parent.parent
+        return relative.as_posix()
+
+    def delete_all(self) -> None:
+        """Remove the whole workspace directory. A symlinked directory is only
+        unlinked, never followed; rmtree does not follow links inside."""
+        if self.directory.is_symlink():
+            self.directory.unlink()
+        elif self.directory.exists():
+            shutil.rmtree(self.directory)
 
 
 def _decode_text(data: bytes) -> str | None:

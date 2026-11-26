@@ -37,7 +37,7 @@ function validate(objective: string, choice: ModelChoice, s: Settings, providerK
  */
 export function Composer({ project, layout = 'split' }: { project?: ProjectSummary; layout?: 'split' | 'stacked' }) {
   const scope = project?.project_id ?? 'new'
-  const providers = useResource('providers', (s) => api.providers(s))
+  const providers = useResource('providers', (s) => api.providers(s), { pollMs: 15000, keepPolling: () => true })
   const [objective, setObjective] = useState<string>(
     () => takePrefill(project?.project_id) ?? loadSession<string>(`aoc.objective.${scope}`) ?? '',
   )
@@ -154,7 +154,8 @@ export function Composer({ project, layout = 'split' }: { project?: ProjectSumma
           {providers.loading ? (
             <Spinner />
           ) : (
-            <ModelPicker providers={providers.data} value={choice} onChange={setPicked} showErrors={touched} />
+            <ModelPicker providers={providers.data} value={choice} onChange={setPicked} showErrors={touched}
+              onOpen={providers.reload} />
           )}
           {show('provider') && <span className="bad small">{errors.provider}</span>}
 

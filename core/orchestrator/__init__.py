@@ -9,6 +9,7 @@ from .errors import (
     OrchestratorError,
     PlanDraftNotFoundError,
     ProjectBusyError,
+    ExecutionActiveError,
     ProjectNotFoundError,
 )
 from .execution import (
@@ -52,6 +53,7 @@ __all__ = [
     "PlanDraftNotFoundError",
     "PlanDraftStore",
     "ProjectBusyError",
+    "ExecutionActiveError",
     "ProjectNotFoundError",
     "ProjectPage",
     "ProjectSummary",

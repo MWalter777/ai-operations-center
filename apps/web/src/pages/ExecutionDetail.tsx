@@ -17,6 +17,7 @@ import {
   type Route,
 } from '../lib'
 import { FileBrowser } from './Files'
+import { useConfirm } from '../useConfirm'
 
 type Tab = 'tasks' | 'report' | 'files' | 'plan'
 const TABS: Tab[] = ['tasks', 'report', 'files', 'plan']
@@ -33,6 +34,7 @@ export function ExecutionDetail({ route }: { route: Route }) {
   })
   const [cancelling, setCancelling] = useState(false)
   const [cancelError, setCancelError] = useState<Error>()
+  const [confirmDialog, ask] = useConfirm()
   const e = exec.data
   const live = !!e && isActive(e.status)
   const now = useNow(live)
@@ -66,6 +68,26 @@ export function ExecutionDetail({ route }: { route: Route }) {
     }
   }
 
+  const deleteRun = () =>
+    ask({
+      title: 'Delete this run?',
+      body: (
+        <>
+          The run record (plan, task outputs, report) is deleted permanently. The project's files stay. If this is the
+          project's only run, the project and its files are deleted too.
+        </>
+      ),
+      action: async () => {
+        await api.deleteExecution(e.execution_id)
+        try {
+          await api.project(e.project_id)
+          navigate(`/projects/${e.project_id}`)
+        } catch {
+          navigate('/projects') // that was its last run
+        }
+      },
+    })
+
   const elapsed = e.duration_ms ?? (e.started_at ? now - new Date(e.started_at).getTime() : null)
   const toolCalls = e.tasks.flatMap((t) => t.tool_calls)
   const actions = toolCalls.filter((c) => ACTION_TOOLS.has(c.tool) && c.status === 'succeeded').length
@@ -73,6 +95,7 @@ export function ExecutionDetail({ route }: { route: Route }) {
 
   return (
     <>
+      {confirmDialog}
       <div className="crumbs">
         <a href={href('/projects')}>Projects</a> / <a href={href(`/projects/${e.project_id}`)}>project {e.project_id.slice(0, 8)}</a> / run{' '}
         <code>{id.slice(0, 8)}</code>
@@ -105,6 +128,11 @@ export function ExecutionDetail({ route }: { route: Route }) {
             <button className="btn" onClick={exec.reload}>
               Refresh
             </button>
+            {!live && (
+              <button className="btn btn-danger" onClick={deleteRun}>
+                Delete run
+              </button>
+            )}
           </>
         }
       />

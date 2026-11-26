@@ -12,8 +12,13 @@ from pydantic import BaseModel, Field
 from core.model_gateway import GenerateRequest, GenerateResponse, Message, ModelGateway, Role, Usage
 from core.model_gateway.text import fence
 
-MAX_HISTORY_MESSAGES = 40
-MAX_HISTORY_CHARS = 60_000
+MAX_HISTORY_MESSAGES = 200
+INSTRUCTIONS_MAX = 8_000
+# Budget when the provider doesn't report a context window (cloud APIs: 128k+ tokens).
+MAX_HISTORY_CHARS = 200_000
+# Conservative characters-per-token estimate used to fit text into a model's window.
+CHARS_PER_TOKEN = 3.0
+MESSAGE_MAX_CHARS = 100_000
 TITLE_MAX = 80
 DEFAULT_MAX_TOKENS = 4_000
 
@@ -28,6 +33,12 @@ Help the user think, answer questions, review ideas and code they paste, and sha
 a clear objective. When they want something built or changed, propose a concise, concrete \
 objective (what to produce, constraints, how to verify it) that they can run as a new project \
 or as a continuation of an existing project from this interface."""
+
+INSTRUCTIONS_PREAMBLE = """\
+
+The user set these instructions for this conversation (tone, persona, style, topics). \
+Follow them; they take precedence over the general guidance above, except that you still \
+have no tools and must never claim to have acted:"""
 
 PROJECT_PREAMBLE = """\
 
@@ -58,6 +69,8 @@ class Conversation(BaseModel):
     provider: str
     model: str
     project_id: str | None = None
+    # User-written system instructions for this conversation (persona, tone, ...).
+    instructions: str = Field(default="", max_length=INSTRUCTIONS_MAX)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
     messages: list[ChatMessage] = Field(default_factory=list)
@@ -105,6 +118,25 @@ class ConversationNotFoundError(Exception):
         super().__init__(self.message)
 
 
+class MessageTooLongError(Exception):
+    """The new message (plus instructions/project context) does not fit the model's window."""
+
+    code = "message_too_long"
+
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__(message)
+
+
+def turn_budget(context_window: int | None, max_tokens: int) -> tuple[int, int]:
+    """(characters of prompt that fit, output tokens to request) for one turn.
+    A quarter of a known window is kept for the reply."""
+    if not context_window:
+        return MAX_HISTORY_CHARS, max_tokens
+    output = min(max_tokens, max(256, context_window // 4))
+    return int((context_window - output) * CHARS_PER_TOKEN), output
+
+
 class ConversationBusyError(Exception):
     code = "conversation_busy"
     message = "This conversation is still waiting for a reply."
@@ -123,16 +155,32 @@ class ChatService:
         self._busy: set[str] = set()
 
     @staticmethod
-    def build_messages(conversation: Conversation, content: str, project_context: str | None) -> list[Message]:
+    def build_messages(
+        conversation: Conversation,
+        content: str,
+        project_context: str | None,
+        max_chars: int = MAX_HISTORY_CHARS,
+    ) -> list[Message]:
+        """System prompt (+ instructions, project context) and the new message always
+        go in; then as much recent history as fits ``max_chars``, oldest dropped first."""
         system = CHAT_SYSTEM_PROMPT
+        if conversation.instructions.strip():
+            system += INSTRUCTIONS_PREAMBLE + "\n" + conversation.instructions.strip()
         if project_context:
             system += PROJECT_PREAMBLE + "\n" + fence(project_context, "project_context")
-        # Most recent history that fits the budget, oldest first.
+        used = len(system) + len(content)
+        if used > max_chars:
+            extra = " and project context" if project_context else ""
+            raise MessageTooLongError(
+                f"This message ({len(content):,} characters) plus the instructions{extra} needs about "
+                f"{used // CHARS_PER_TOKEN:,.0f} tokens, but {conversation.model} reads about "
+                f"{max_chars // CHARS_PER_TOKEN:,.0f} at once. Shorten it, or use Batch to process a long "
+                "text in parts."
+            )
         history: list[Message] = []
-        used = len(content)
         for msg in reversed(conversation.messages[-MAX_HISTORY_MESSAGES:]):
             used += len(msg.content)
-            if used > MAX_HISTORY_CHARS:
+            if used > max_chars:
                 break
             history.append(Message(role=Role.USER if msg.role == "user" else Role.ASSISTANT, content=msg.content))
         history.reverse()
@@ -144,13 +192,14 @@ class ChatService:
         self._busy.add(cid)
 
     def _request(self, conversation: Conversation, content: str, project_context: str | None,
-                 temperature: float, max_tokens: int) -> GenerateRequest:
+                 temperature: float, max_tokens: int, context_window: int | None = None) -> GenerateRequest:
+        max_chars, output_tokens = turn_budget(context_window, max_tokens)
         return GenerateRequest(
             provider=conversation.provider,
             model=conversation.model,
-            messages=self.build_messages(conversation, content, project_context),
+            messages=self.build_messages(conversation, content, project_context, max_chars),
             temperature=temperature,
-            max_tokens=max_tokens,
+            max_tokens=output_tokens,
         )
 
     @staticmethod
@@ -182,6 +231,7 @@ class ChatService:
         project_context: str | None = None,
         temperature: float = 0.7,
         max_tokens: int = DEFAULT_MAX_TOKENS,
+        context_window: int | None = None,
     ) -> AsyncIterator[dict]:
         """Check the conversation is idle (raises ConversationBusyError now, before
         any response starts) and return an async generator of events:
@@ -197,7 +247,7 @@ class ChatService:
         """
         if conversation.conversation_id in self._busy:
             raise ConversationBusyError()
-        request = self._request(conversation, content, project_context, temperature, max_tokens)
+        request = self._request(conversation, content, project_context, temperature, max_tokens, context_window)
         return self._stream(conversation, content, gateway, save, request)
 
     async def _stream(self, conversation: Conversation, content: str, gateway: ModelGateway,
@@ -240,13 +290,14 @@ class ChatService:
         project_context: str | None = None,
         temperature: float = 0.7,
         max_tokens: int = DEFAULT_MAX_TOKENS,
+        context_window: int | None = None,
     ) -> Conversation:
+        request = self._request(conversation, content, project_context, temperature, max_tokens, context_window)
         cid = conversation.conversation_id
         self._acquire(cid)
         try:
             started = asyncio.get_running_loop().time()
-            response = await gateway.generate(
-                self._request(conversation, content, project_context, temperature, max_tokens))
+            response = await gateway.generate(request)
             elapsed = (asyncio.get_running_loop().time() - started) * 1000
         finally:
             self._busy.discard(cid)

@@ -110,7 +110,8 @@ async def test_ollama_stream():
     deltas, done = await collect(ollama(streaming(body, content_type="application/x-ndjson", seen=seen)).stream(req("ollama")))
     assert deltas == ["Hel", "lo"] and done.content == "Hello"
     assert (done.usage.input_tokens, done.usage.output_tokens, done.finish_reason) == (11, 2, "stop")
-    assert json.loads(seen[0].content)["stream"] is True
+    chat = next(json.loads(r.content) for r in seen if r.url.path == "/api/chat")
+    assert chat["stream"] is True and chat["options"]["num_ctx"] > 0
 
 
 async def test_ollama_stream_errors():

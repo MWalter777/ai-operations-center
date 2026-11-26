@@ -221,6 +221,8 @@ export interface ProviderInfo {
   supports_json: boolean
   suggested_models: string[]
   installed_models: string[] | null
+  /** Tokens read per call, per installed model (Ollama). */
+  context_windows?: Record<string, number> | null
   reachable: boolean | null
   required_env: string[]
   notes: string
@@ -320,7 +322,9 @@ export interface Conversation {
   title: string
   provider: string
   model: string
-  project_id: string | null
+  project_id: string | null
+  /** User-written system instructions for this conversation (persona, tone, ...). */
+  instructions: string
   created_at: string
   updated_at: string
   messages: ChatMessage[]
@@ -341,6 +345,82 @@ export interface ConversationSummary {
 
 export interface ConversationPage {
   items: ConversationSummary[]
+  total: number
+  limit: number
+  offset: number
+}
+
+// ---- Batch (long texts processed in parts) ----
+export type BatchTask = 'summarize' | 'translate' | 'rewrite' | 'custom'
+export type BatchStatus = 'pending' | 'running' | 'completed' | 'completed_with_errors' | 'failed' | 'cancelled' | 'interrupted'
+
+export interface BatchError {
+  code: string
+  message: string
+}
+
+export interface BatchChunk {
+  index: number
+  chars: number
+  status: 'pending' | 'running' | 'completed' | 'failed'
+  output: string | null
+  error: BatchError | null
+  usage: Usage | null
+  duration_ms: number | null
+  attempts: number
+}
+
+export interface BatchSummary {
+  job_id: string
+  title: string
+  provider: string
+  model: string
+  task: BatchTask
+  status: BatchStatus
+  created_at: string
+  finished_at: string | null
+  input_chars: number
+  parts: number
+  parts_done: number
+  parts_failed: number
+  progress: number
+  result_chars: number
+  error: BatchError | null
+}
+
+export interface BatchJob {
+  job_id: string
+  title: string
+  provider: string
+  model: string
+  task: BatchTask
+  instruction: string
+  language: string
+  status: BatchStatus
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  input_chars: number
+  chunk_chars: number
+  chunks: BatchChunk[]
+  combine_status: 'not_needed' | 'pending' | 'running' | 'completed' | 'failed'
+  result: string | null
+  error: BatchError | null
+  usage: Usage
+}
+
+export interface CreateBatch {
+  title?: string
+  provider: string
+  model: string
+  task: BatchTask
+  instruction?: string
+  language?: string
+  text: string
+}
+
+export interface BatchPage {
+  items: BatchSummary[]
   total: number
   limit: number
   offset: number

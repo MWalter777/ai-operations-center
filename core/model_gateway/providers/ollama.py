@@ -17,6 +17,9 @@ from ._http import error_detail, http_error, json_body, open_stream, parse_json_
 
 DEFAULT_BASE_URL = "http://localhost:11434"
 DEFAULT_TIMEOUT_SECONDS = 300.0
+# Context window requested per call (tokens), capped at each model's trained maximum.
+# Ollama's own default (4096) silently drops the start of longer prompts.
+DEFAULT_NUM_CTX = 16_384
 
 
 class OllamaProvider(ModelProvider):
@@ -34,10 +37,13 @@ class OllamaProvider(ModelProvider):
         *,
         timeout: float | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        num_ctx: int | None = None,
     ) -> None:
         self.base_url = (base_url or os.getenv("OLLAMA_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
         self.timeout = timeout if timeout is not None else DEFAULT_TIMEOUT_SECONDS
         self._transport = transport
+        self.num_ctx = num_ctx if num_ctx is not None else _env_int("OLLAMA_NUM_CTX", DEFAULT_NUM_CTX)
+        self._model_max: dict[str, int] = {}  # trained context length per model (from /api/show)
 
     @staticmethod
     def build_payload(request: GenerateRequest) -> dict[str, Any]:
@@ -55,13 +61,41 @@ class OllamaProvider(ModelProvider):
             payload["format"] = "json"
         return payload
 
+    async def context_window(self, model: str) -> int:
+        """Tokens the model reads per call: ``num_ctx`` capped at the model's trained
+        context length (looked up once per model; ``num_ctx`` if unknown)."""
+        if model not in self._model_max:
+            trained = await self._trained_context(model)
+            if trained is None:
+                return self.num_ctx  # not cached: retry the lookup next time
+            self._model_max[model] = trained
+        return min(self.num_ctx, self._model_max[model])
+
+    async def _trained_context(self, model: str) -> int | None:
+        try:
+            async with httpx.AsyncClient(base_url=self.base_url, timeout=5.0, transport=self._transport) as client:
+                response = await client.post("/api/show", json={"model": model})
+            info = response.json().get("model_info", {}) if response.status_code == 200 else {}
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return None
+        if not isinstance(info, dict):
+            return None
+        lengths = [v for k, v in info.items() if k.endswith(".context_length") and isinstance(v, int) and v > 0]
+        return lengths[0] if lengths else None
+
+    async def _payload(self, request: GenerateRequest, *, stream: bool) -> dict[str, Any]:
+        payload = self.build_payload(request)
+        payload["stream"] = stream
+        payload["options"]["num_ctx"] = await self.context_window(request.model)
+        return payload
+
     async def generate(self, request: GenerateRequest) -> GenerateResponse:
         response = await post_json(
             provider=self.name,
             label=f"Ollama at {self.base_url}",
             base_url=self.base_url,
             path="/api/chat",
-            payload=self.build_payload(request),
+            payload=await self._payload(request, stream=False),
             headers={"Content-Type": "application/json"},
             timeout=self.timeout,
             connect_timeout=3.0,
@@ -108,7 +142,7 @@ class OllamaProvider(ModelProvider):
             label=f"Ollama at {self.base_url}",
             base_url=self.base_url,
             path="/api/chat",
-            payload={**self.build_payload(request), "stream": True},
+            payload=await self._payload(request, stream=True),
             headers={"Content-Type": "application/json"},
             timeout=self.timeout,
             connect_timeout=3.0,
@@ -157,3 +191,11 @@ class OllamaProvider(ModelProvider):
         if models is None:
             return None
         return sorted(m["name"] for m in models if isinstance(m, dict) and isinstance(m.get("name"), str))
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+    return value if value >= 512 else default

@@ -57,6 +57,27 @@ class ChatStore:
             cursor = self._conn.execute("DELETE FROM conversations WHERE conversation_id = ?", (conversation_id,))
         return cursor.rowcount > 0
 
+    def delete_all(self, keep: "set[str] | frozenset[str]" = frozenset()) -> int:
+        """Delete every conversation except those in ``keep``. Returns how many."""
+        with self._lock:
+            ids = [r[0] for r in self._conn.execute("SELECT conversation_id FROM conversations")]
+            doomed = [i for i in ids if i not in keep]
+            self._conn.executemany("DELETE FROM conversations WHERE conversation_id = ?", [(i,) for i in doomed])
+        return len(doomed)
+
+    def detach_project(self, project_id: str) -> int:
+        """Clear ``project_id`` on conversations attached to a deleted project."""
+        with self._lock:
+            rows = self._conn.execute("SELECT data FROM conversations").fetchall()
+        changed = 0
+        for (data,) in rows:
+            conversation = Conversation.model_validate_json(data)
+            if conversation.project_id == project_id:
+                conversation.project_id = None
+                self.save(conversation)  # updated_at unchanged: list order stays
+                changed += 1
+        return changed
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

@@ -34,6 +34,7 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_NUM_CTX: ${OLLAMA_NUM_CTX:-16384}
       ORCHESTRATOR_MAX_CONCURRENCY: ${ORCHESTRATOR_MAX_CONCURRENCY:-}
       ORCHESTRATOR_TASK_TIMEOUT_SECONDS: ${ORCHESTRATOR_TASK_TIMEOUT_SECONDS:-}
       ORCHESTRATOR_EXECUTION_TIMEOUT_SECONDS: ${ORCHESTRATOR_EXECUTION_TIMEOUT_SECONDS:-}
@@ -93,6 +94,9 @@ services:
     environment:
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m} # keep the model loaded between agent calls
       OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-2}
+      # Halve the memory of long contexts (needed for 16k windows in ~8 GB).
+      OLLAMA_FLASH_ATTENTION: ${OLLAMA_FLASH_ATTENTION:-1}
+      OLLAMA_KV_CACHE_TYPE: ${OLLAMA_KV_CACHE_TYPE:-q8_0}
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 10s
@@ -113,8 +117,10 @@ services:
       - 'for m in $$OLLAMA_MODELS; do echo "== pulling $$m"; ollama pull "$$m" || exit 1; done; echo "== models ready"; ollama list'
     environment:
       OLLAMA_HOST: http://ollama:11434
-      # Space-separated. dolphin3 is a community fine-tune of Llama 3.1 8B with few refusals.
-      OLLAMA_MODELS: ${OLLAMA_MODELS:-llama3.2:3b dolphin3}
+      # Space-separated. dolphin3: Llama 3.1 8B fine-tune with fewer refusals;
+      # huihui_ai/dolphin3-abliterated: the same with refusal behaviour removed;
+      # hf.co/...Stheno-v3.2: Llama 3 8B fine-tune for fiction (pulled from Hugging Face).
+      OLLAMA_MODELS: ${OLLAMA_MODELS:-llama3.2:3b dolphin3 huihui_ai/dolphin3-abliterated:8b hf.co/bartowski/L3-8B-Stheno-v3.2-GGUF:Q4_K_M}
     depends_on:
       ollama:
         condition: service_healthy

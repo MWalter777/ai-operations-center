@@ -312,3 +312,65 @@ def test_chat_with_mock_is_an_echo(client):
     reply = client.post(f"/api/v1/chat/conversations/{conv['conversation_id']}/messages", json={"content": "ping"})
     assert reply.status_code == 200
     assert reply.json()["messages"][1]["content"]  # demo provider: canned/echo text, no reasoning
+
+
+def test_chat_instructions(client, chat_stub, tmp_path):
+    conv = new_chat(client, instructions="Answer like a pirate.")
+    cid = conv["conversation_id"]
+    assert conv["instructions"] == "Answer like a pirate."
+    client.post(f"/api/v1/chat/conversations/{cid}/messages", json={"content": "Hi"})
+    system = chat_stub.requests[-1].messages[0].content
+    assert system.index("You have no tools") < system.index("Answer like a pirate.")
+    assert "must never claim to have acted" in system
+
+    updated = client.patch(f"/api/v1/chat/conversations/{cid}", json={"instructions": "Be brief."}).json()
+    assert updated["instructions"] == "Be brief." and updated["title"] == "Hi"  # other fields untouched
+    client.post(f"/api/v1/chat/conversations/{cid}/messages", json={"content": "Again"})
+    system = chat_stub.requests[-1].messages[0].content
+    assert "Be brief." in system and "pirate" not in system
+
+    assert client.patch(f"/api/v1/chat/conversations/{cid}", json={"instructions": ""}).json()["instructions"] == ""
+    client.post(f"/api/v1/chat/conversations/{cid}/messages", json={"content": "Third"})
+    assert "The user set these instructions" not in chat_stub.requests[-1].messages[0].content
+
+    too_long = client.patch(f"/api/v1/chat/conversations/{cid}", json={"instructions": "x" * 8001})
+    assert too_long.status_code == 422
+
+
+def test_conversations_saved_before_instructions_still_load(tmp_path):
+    store = ChatStore(tmp_path / "old.db")
+    from core.chat import Conversation
+    legacy = Conversation(provider="mock", model="m")
+    raw = legacy.model_dump(mode="json")
+    raw.pop("instructions")
+    store.save(legacy)
+    with sqlite3.connect(tmp_path / "old.db") as db:
+        cols = [r[1] for r in db.execute("PRAGMA table_info(conversations)")]
+        data_col = next(c for c in cols if c not in ("conversation_id", "updated_at"))
+        db.execute(f"UPDATE conversations SET {data_col} = ?", (__import__("json").dumps(raw),))
+    assert store.load(legacy.conversation_id).instructions == ""
+
+
+def test_chat_history_fits_the_model_window(client, chat_stub):
+    async def window(model):
+        return 1000  # tokens -> reply 256 (minimum), prompt (1000 - 256) * 3 = 2232 characters
+    chat_stub.context_window = window
+    conv = new_chat(client, instructions="Stay in character.")
+    cid = conv["conversation_id"]
+    for i in range(4):
+        client.post(f"/api/v1/chat/conversations/{cid}/messages", json={"content": f"{i}" * 500})
+    sent = chat_stub.requests[-1]
+    assert "Stay in character." in sent.messages[0].content  # instructions are never cut
+    assert sent.max_tokens == 256
+    assert sum(len(m.content) for m in sent.messages) <= 2232
+    assert len(sent.messages) < 1 + 2 * 3 + 1  # oldest turns dropped, not all history sent
+    assert sent.messages[-1].content == "3" * 500
+
+    too_long = client.post(f"/api/v1/chat/conversations/{cid}/messages", json={"content": "x" * 5000})
+    assert too_long.status_code == 413 and too_long.json()["error"]["code"] == "message_too_long"
+    assert "Batch" in too_long.json()["error"]["message"]
+    streamed = client.post(f"/api/v1/chat/conversations/{cid}/messages/stream", json={"content": "x" * 5000})
+    assert streamed.status_code == 413
+    assert len(client.get(f"/api/v1/chat/conversations/{cid}").json()["messages"]) == 8  # nothing stored
+    assert client.post(f"/api/v1/chat/conversations/{cid}/messages",
+                       json={"content": "y" * 100_001}).status_code == 422

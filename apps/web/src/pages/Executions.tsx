@@ -2,6 +2,7 @@ import { api } from '../api/client'
 import { ALL_STATUSES, isActive, type ExecutionStatus } from '../api/types'
 import { Card, Empty, ErrorBox, PageHeader, Progress, Spinner, StatusBadge } from '../components'
 import { fmtDuration, fmtTime, fmtTokens, href, navigate, shortId, useResource, type Route } from '../lib'
+import { useConfirm } from '../useConfirm'
 
 const PAGE = 25
 
@@ -16,12 +17,29 @@ export function Executions({ route }: { route: Route }) {
     keepPolling: (d) => d.items.some((e) => isActive(e.status)),
   })
 
+  const [confirmDialog, ask] = useConfirm()
+  const deleteRun = (id: string, objective: string) =>
+    ask({
+      title: 'Delete this run?',
+      body: (
+        <>
+          <strong>{objective}</strong>: the run record is deleted permanently. Its project's files stay, unless this is
+          the project's only run; then the project and its files are deleted too.
+        </>
+      ),
+      action: async () => {
+        await api.deleteExecution(id)
+        page.reload()
+      },
+    })
+
   const setFilter = (next: ExecutionStatus[]) => navigate('/executions', { status: next.join(',') || undefined })
   const toggle = (s: ExecutionStatus) => setFilter(statuses.includes(s) ? statuses.filter((x) => x !== s) : [...statuses, s])
   const goto = (o: number) => navigate('/executions', { status: statuses.join(',') || undefined, offset: o ? String(o) : undefined })
 
   return (
     <>
+      {confirmDialog}
       <PageHeader
         title="Runs"
         subtitle="Every run of every project, newest first. Stored in SQLite; survives restarts."
@@ -68,6 +86,7 @@ export function Executions({ route }: { route: Route }) {
                     <th className="r">Tokens</th>
                     <th className="r">Duration</th>
                     <th>Created</th>
+                    <th aria-label="Actions" />
                   </tr>
                 </thead>
                 <tbody>
@@ -98,6 +117,21 @@ export function Executions({ route }: { route: Route }) {
                       <td className="r">{fmtTokens(e.usage.input_tokens + e.usage.output_tokens)}</td>
                       <td className="r nowrap">{fmtDuration(e.duration_ms)}</td>
                       <td className="nowrap small muted">{fmtTime(e.created_at)}</td>
+                      <td className="r">
+                        {!isActive(e.status) && (
+                          <button
+                            className="row-delete"
+                            title="Delete run"
+                            aria-label={`Delete run ${shortId(e.execution_id)}`}
+                            onClick={(ev) => {
+                              ev.stopPropagation()
+                              deleteRun(e.execution_id, e.objective)
+                            }}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

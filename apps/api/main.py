@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from core.chat import ChatService, ChatStore, ConversationBusyError, ConversationNotFoundError
+from core.batch import BatchConflictError, BatchManager, BatchNotFoundError, BatchStore
+from core.chat import ChatService, ChatStore, ConversationBusyError, ConversationNotFoundError, MessageTooLongError
 from core.model_gateway import ModelGateway, ModelGatewayError
 from core.model_gateway.providers import build_default_registry
 from core.orchestrator import (
@@ -18,7 +19,7 @@ from core.orchestrator import (
     mark_interrupted,
 )
 from core.tools import default_tool_registry, default_workspace_root
-from routers import chat, models, orchestrator, projects, system
+from routers import batch, chat, models, orchestrator, projects, system
 
 logger = logging.getLogger("aoc")
 
@@ -40,6 +41,7 @@ async def lifespan(app: FastAPI):
     # Graceful shutdown (including uvicorn --reload): stop running executions
     # and record them as interrupted.
     await app.state.execution_manager.shutdown()
+    await app.state.batch_manager.shutdown()
 
 
 app = FastAPI(
@@ -62,6 +64,11 @@ app.state.plan_drafts = PlanDraftStore()
 # Chat conversations live in the same SQLite file.
 app.state.chat_store = ChatStore(default_database_path())
 app.state.chat_service = ChatService()
+# Batch jobs (long texts processed in parts) also live in the same SQLite file.
+app.state.batch_manager = BatchManager(BatchStore(default_database_path()))
+stale_batches = app.state.batch_manager.recover_interrupted()
+if stale_batches:
+    logger.warning("Marked %d batch job(s) from a previous API process as interrupted", stale_batches)
 # Agent file operations are confined to <workspace_root>/<execution_id>/.
 app.state.workspace_root = default_workspace_root()
 # run_tests is registered only when the sandbox runner is configured.
@@ -82,10 +89,14 @@ app.add_exception_handler(ModelGatewayError, models.model_gateway_error_handler)
 app.add_exception_handler(OrchestratorError, orchestrator.orchestrator_error_handler)
 app.add_exception_handler(ConversationNotFoundError, chat.chat_error_handler)
 app.add_exception_handler(ConversationBusyError, chat.chat_error_handler)
+app.add_exception_handler(MessageTooLongError, chat.chat_error_handler)
+app.add_exception_handler(BatchNotFoundError, batch.batch_error_handler)
+app.add_exception_handler(BatchConflictError, batch.batch_error_handler)
 app.include_router(models.router)
 app.include_router(orchestrator.router)
 app.include_router(projects.router)
 app.include_router(chat.router)
+app.include_router(batch.router)
 app.include_router(system.router)
 
 

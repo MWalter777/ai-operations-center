@@ -2,10 +2,25 @@ import { useState } from 'react'
 import { api, type FileScope } from '../api/client'
 import { Empty, ErrorBox, Spinner } from '../components'
 import { fmtAgo, fmtBytes, useResource } from '../lib'
+import { useConfirm } from '../useConfirm'
 
 /** Files in a project's workspace. Everything is read through the API, which
  *  confines access to workspace/<project_id>/. */
-export function FileBrowser({ scope, id, live = false }: { scope: FileScope; id: string; live?: boolean }) {
+export function FileBrowser({
+  scope,
+  id,
+  live = false,
+  onChange,
+}: {
+  scope: FileScope
+  id: string
+  live?: boolean
+  /** Called after a file was deleted (e.g. to refresh totals elsewhere). */
+  onChange?: () => void
+}) {
+  const [confirmDialog, ask] = useConfirm()
+  // Files are deleted through the project; not while a run may be writing them.
+  const deletable = scope === 'projects' && !live
   const listing = useResource(`files:${scope}:${id}`, (s) => api.files(scope, id, s), {
     pollMs: 3000,
     keepPolling: () => live,
@@ -26,8 +41,25 @@ export function FileBrowser({ scope, id, live = false }: { scope: FileScope; id:
       </Empty>
     )
 
+  const deleteFile = (path: string) =>
+    ask({
+      title: 'Delete this file?',
+      body: (
+        <>
+          <code>{path}</code> is deleted permanently from the project workspace. This cannot be undone.
+        </>
+      ),
+      action: async () => {
+        await api.deleteProjectFile(id, path)
+        if (selected === path) setSelected(undefined)
+        listing.reload()
+        onChange?.()
+      },
+    })
+
   return (
     <div className="files">
+      {confirmDialog}
       <div className="file-list">
         <div className="muted small file-total">
           {data.total_files} file{data.total_files === 1 ? '' : 's'} · {fmtBytes(data.total_bytes)}
@@ -51,9 +83,16 @@ export function FileBrowser({ scope, id, live = false }: { scope: FileScope; id:
           <>
             <div className="file-preview-head">
               <code>{selected}</code>
-              <a className="btn btn-sm" href={api.downloadUrl(scope, id, selected)} download>
-                Download
-              </a>
+              <span className="file-preview-actions">
+                <a className="btn btn-sm" href={api.downloadUrl(scope, id, selected)} download>
+                  Download
+                </a>
+                {deletable && (
+                  <button className="btn btn-sm btn-danger" onClick={() => deleteFile(selected)}>
+                    Delete
+                  </button>
+                )}
+              </span>
             </div>
             {preview.loading && <Spinner />}
             {preview.error && <ErrorBox error={preview.error} onRetry={preview.reload} />}

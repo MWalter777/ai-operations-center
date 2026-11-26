@@ -167,8 +167,27 @@ async def test_ollama_chat():
 
     assert (response.content, response.model, response.finish_reason) == ('{"a": 1}', "llama3.2", "stop")
     assert (response.usage.input_tokens, response.usage.output_tokens) == (20, 5)
-    assert recorder.requests[0].url.path == "/api/chat"
+    # First the model's context length is looked up (/api/show), then the chat call.
+    assert [r.url.path for r in recorder.requests] == ["/api/show", "/api/chat"]
     assert recorder.body["format"] == "json" and recorder.body["stream"] is False
+    assert recorder.body["options"]["num_ctx"] == 16_384  # show reply had no model_info: configured value
+
+
+async def test_ollama_context_window_is_capped_per_model():
+    def handler(request):
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={"model_info": {"llama.context_length": 8192}})
+        return httpx.Response(200, json={"message": {"content": "ok"}, "done_reason": "stop"})
+    calls = []
+    provider = OllamaProvider(base_url="http://ollama:11434", num_ctx=16_384,
+                              transport=httpx.MockTransport(lambda r: calls.append(r) or handler(r)))
+    assert await provider.context_window("m") == 8192  # request() uses model "m"
+    await provider.generate(request("ollama"))
+    await provider.generate(request("ollama"))
+    chats = [json.loads(c.content) for c in calls if c.url.path == "/api/chat"]
+    assert [c["options"]["num_ctx"] for c in chats] == [8192, 8192]
+    assert sum(c.url.path == "/api/show" for c in calls) == 1  # cached per model
+    assert await OllamaProvider(num_ctx=4096, transport=httpx.MockTransport(handler)).context_window("m") == 4096
 
 
 async def test_ollama_errors():

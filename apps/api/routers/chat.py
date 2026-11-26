@@ -16,6 +16,7 @@ from core.chat import (
     ConversationNotFoundError,
     ConversationPage,
 )
+from core.chat.service import INSTRUCTIONS_MAX, MESSAGE_MAX_CHARS, MessageTooLongError
 from core.model_gateway import ModelGateway, ModelGatewayError
 from core.orchestrator import ExecutionRegistry, ProjectNotFoundError, build_project_context
 from core.orchestrator.execution import PROJECT_ID_PATTERN
@@ -45,6 +46,7 @@ class CreateConversation(BaseModel):
     model: str = Field(min_length=1)
     project_id: str | None = Field(default=None, pattern=PROJECT_ID_PATTERN)
     title: str = Field(default="", max_length=120)
+    instructions: str = Field(default="", max_length=INSTRUCTIONS_MAX)
 
 
 class UpdateConversation(BaseModel):
@@ -56,12 +58,13 @@ class UpdateConversation(BaseModel):
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = Field(default=None, min_length=1)
     project_id: str | None = Field(default=None, pattern=PROJECT_ID_PATTERN)
+    instructions: str | None = Field(default=None, max_length=INSTRUCTIONS_MAX)  # "" clears them
 
 
 class SendMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    content: str = Field(min_length=1, max_length=20_000)
+    content: str = Field(min_length=1, max_length=MESSAGE_MAX_CHARS)
 
 
 def _load(store: ChatStore, conversation_id: str) -> Conversation:
@@ -81,6 +84,8 @@ async def chat_error_handler(_: Request, exc: Exception) -> JSONResponse:
         return _error(status.HTTP_404_NOT_FOUND, exc.code, exc.message)
     if isinstance(exc, ConversationBusyError):
         return _error(status.HTTP_409_CONFLICT, exc.code, exc.message)
+    if isinstance(exc, MessageTooLongError):
+        return _error(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, exc.code, exc.message)
     raise exc
 
 
@@ -103,7 +108,8 @@ async def create_conversation(
 ) -> Conversation:
     gateway.registry.get(body.provider)  # unknown provider: 404
     _check_project(body.project_id, registry)
-    conversation = Conversation(provider=body.provider, model=body.model, project_id=body.project_id, title=body.title)
+    conversation = Conversation(provider=body.provider, model=body.model, project_id=body.project_id,
+                                title=body.title, instructions=body.instructions)
     store.save(conversation)
     return conversation
 
@@ -130,6 +136,8 @@ async def update_conversation(
         conversation.model = body.model
     if body.title is not None:
         conversation.title = body.title
+    if body.instructions is not None:
+        conversation.instructions = body.instructions
     if "project_id" in sent:
         _check_project(body.project_id, registry)
         conversation.project_id = body.project_id
@@ -137,8 +145,30 @@ async def update_conversation(
     return conversation
 
 
+class DeleteConversationsResult(BaseModel):
+    deleted: int
+    skipped_busy: int = Field(description="Conversations left alone because a reply was in progress.")
+
+
+@router.delete("/conversations", response_model=DeleteConversationsResult)
+async def delete_all_conversations(
+    store: Annotated[ChatStore, Depends(get_chat_store)],
+    service: Annotated[ChatService, Depends(get_chat_service)],
+) -> DeleteConversationsResult:
+    """Delete every conversation, except ones waiting for a reply."""
+    busy = set(service._busy)
+    return DeleteConversationsResult(deleted=store.delete_all(keep=busy), skipped_busy=len(busy))
+
+
 @router.delete("/conversations/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_conversation(conversation_id: str, store: Annotated[ChatStore, Depends(get_chat_store)]) -> Response:
+async def delete_conversation(
+    conversation_id: str,
+    store: Annotated[ChatStore, Depends(get_chat_store)],
+    service: Annotated[ChatService, Depends(get_chat_service)],
+) -> Response:
+    """409 ``conversation_busy`` while a reply is in progress (it would be saved again)."""
+    if conversation_id in service._busy:
+        raise ConversationBusyError()
     if not store.delete(conversation_id):
         raise ConversationNotFoundError(conversation_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -158,7 +188,9 @@ async def send_message(
     so the message can simply be sent again."""
     conversation = _load(store, conversation_id)
     context = _project_context(conversation, registry, workspace_root)
-    conversation = await service.reply(conversation, body.content, gateway, project_context=context)
+    window = await gateway.context_window(conversation.provider, conversation.model)
+    conversation = await service.reply(conversation, body.content, gateway, project_context=context,
+                                       context_window=window)
     store.save(conversation)
     return conversation
 
@@ -200,7 +232,9 @@ async def stream_message(
     """
     conversation = _load(store, conversation_id)
     context = _project_context(conversation, registry, workspace_root)
-    events = service.begin_stream(conversation, body.content, gateway, store.save, project_context=context)
+    window = await gateway.context_window(conversation.provider, conversation.model)
+    events = service.begin_stream(conversation, body.content, gateway, store.save, project_context=context,
+                                  context_window=window)
 
     async def body_iter():
         try:

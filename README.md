@@ -14,8 +14,8 @@ Everything runs in Docker containers. On the host you only install **Git** and *
 | --- | --- | --- |
 | Git | 2.40 or newer (tested 2.49.0) | To get the code. |
 | Docker Desktop (Windows, macOS) or Docker Engine + Compose plugin (Linux) | Docker Engine 25+ and Compose v2.20+ (tested Docker 29.0.1, Compose v2.40.3) | On Windows, Docker Desktop must use the **WSL 2** backend (the default). |
-| Disk space | about 15 GB free | Images about 3 GB, `llama3.2:3b` 2 GB, `dolphin3` 4.9 GB. |
-| Memory (RAM) | 16 GB recommended, 8 GB minimum | `dolphin3` (8B) needs about 6 GB for itself; with 8 GB use only `llama3.2:3b` (step 3). |
+| Disk space | about 25 GB free | Images about 3 GB, `llama3.2:3b` 2 GB, and three 8B models (`dolphin3`, `dolphin3-abliterated`, Stheno) 4.9 GB each. |
+| Memory (RAM) | 16 GB recommended, 8 GB minimum | The 8B models need about 6 GB each while loaded; with 8 GB use only `llama3.2:3b` (step 3). |
 | NVIDIA GPU (optional) | Recent driver (tested 566.07 on Windows); Linux also needs the NVIDIA Container Toolkit | Much faster local models. Without a GPU, Ollama runs on the CPU. |
 
 Installed automatically inside the containers (you don't install these):
@@ -29,7 +29,7 @@ Installed automatically inside the containers (you don't install these):
 | pnpm | 12.21.0 (pinned in `apps/web/Dockerfile`) |
 | React / TypeScript / Vite | 19.3 / 6.0 / 8.3 (exact versions locked in `apps/web/pnpm-lock.yaml`) |
 | Ollama | 0.40.18 (`ollama/ollama:0.40.18`) |
-| Local models | `llama3.2:3b` and `dolphin3`, downloaded on first start |
+| Local models | `llama3.2:3b`, `dolphin3`, `huihui_ai/dolphin3-abliterated:8b` and Stheno v3.2 (`hf.co/bartowski/L3-8B-Stheno-v3.2-GGUF:Q4_K_M`), downloaded on first start |
 
 ### 2. Install Git and Docker
 
@@ -95,7 +95,7 @@ Then edit `.env` in any text editor. Everything is optional:
   COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
   ```
 
-- **Which local models to download**: `OLLAMA_MODELS=llama3.2:3b dolphin3` is the default. With little RAM or disk, use `OLLAMA_MODELS=llama3.2:3b`.
+- **Which local models to download**: `OLLAMA_MODELS=llama3.2:3b dolphin3 huihui_ai/dolphin3-abliterated:8b hf.co/bartowski/L3-8B-Stheno-v3.2-GGUF:Q4_K_M` is the default. With little RAM or disk, use `OLLAMA_MODELS=llama3.2:3b`.
 
 ### 4. Start it
 
@@ -125,10 +125,10 @@ docker compose logs -f ollama-pull    # ends with "== models ready"; Ctrl+C stop
 
 Try it:
 
-1. **Chat**: choose **Ollama (local)** and `llama3.2:3b` or `dolphin3`, then send a message. The reply streams in.
+1. **Chat**: choose **Ollama (local)** and a model, then send a message. The reply streams in. **Instructions** in the chat header sets a persona, tone or rules for that conversation.
 2. **+ New project**: describe an objective, **Generate plan**, review it, **Approve & run**, and watch it live.
 
-`dolphin3` is a community fine-tune of Llama 3.1 8B trained to refuse very little, for chat or writing where the stock models are too cautious. Its output is unfiltered, so judge it accordingly. Ollama models are text only: agents can't write files or run tests with them. That needs an Anthropic or OpenAI key.
+`dolphin3` is a community fine-tune of Llama 3.1 8B trained to refuse less. `huihui_ai/dolphin3-abliterated:8b` is the same model with its refusal behaviour removed from the weights ("abliterated"), so it handles mature or sensitive themes that the others decline. **Stheno v3.2** (Sao10K, Llama 3 8B, pulled from Hugging Face) is tuned for fiction and roleplay, including dark, horror and mature stories; the **Story writer** preset under **Instructions** sets it up for that. Their output is unfiltered, so judge it accordingly. Ollama models are text only: agents can't write files or run tests with them. That needs an Anthropic or OpenAI key.
 
 ### 6. Verify (optional)
 
@@ -165,7 +165,7 @@ docker compose exec web sh -c "pnpm lint && pnpm build && rm -rf dist"
 | `api` (`aoc-api`) | `apps/api/Dockerfile` | FastAPI with hot reload. Holds the provider keys. Mounts `workspace/` and `storage/`. |
 | `runner` (`aoc-runner`) | `apps/runner/Dockerfile` | Sandbox that runs `pytest` for the `run_tests` tool. No internet, no secrets, read-only. |
 | `ollama` (`aoc-ollama`) | `ollama/ollama:0.40.18` | Local LLM server for the `ollama` provider. GPU through `docker-compose.gpu.yml`. Reachable only from the API (no published port). |
-| `ollama-pull` (`aoc-ollama-pull`) | `ollama/ollama:0.40.18` | One-shot: downloads the models in `OLLAMA_MODELS` (default `llama3.2:3b dolphin3`) on each `up`, then exits. Present models are only checked. |
+| `ollama-pull` (`aoc-ollama-pull`) | `ollama/ollama:0.40.18` | One-shot: downloads the models in `OLLAMA_MODELS` (default `llama3.2:3b dolphin3 huihui_ai/dolphin3-abliterated:8b hf.co/bartowski/L3-8B-Stheno-v3.2-GGUF:Q4_K_M`) on each `up`, then exits. Present models are only checked. |
 | `web` (`aoc-web`) | `apps/web/Dockerfile` | Vite dev server. Proxies `/api` and `/health` to `api`, so the browser only talks to one origin. |
 
 The four long-running services have health checks. `web` starts once `api` is healthy, and `api` starts once `runner` and `ollama` are healthy. The app does not wait for `ollama-pull`; a model appears in the pickers when its download finishes. `docker compose ps` shows their state.
@@ -178,8 +178,9 @@ Everything is set through backend environment variables in `./.env` (template: `
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | – | Enables `anthropic` (text, JSON, tools). |
 | `OPENAI_API_KEY` | – | Enables `openai` (text, JSON, tools). `OPENAI_BASE_URL` points it at any Chat Completions compatible server. |
-| `OLLAMA_MODELS` | `llama3.2:3b dolphin3` | Space-separated models downloaded automatically by `ollama-pull`. |
+| `OLLAMA_MODELS` | `llama3.2:3b dolphin3 huihui_ai/dolphin3-abliterated:8b hf.co/bartowski/L3-8B-Stheno-v3.2-GGUF:Q4_K_M` | Space-separated models downloaded automatically by `ollama-pull`. |
 | `OLLAMA_BASE_URL` | `http://ollama:11434` | The bundled Ollama service (text and JSON, no tools). `OLLAMA_KEEP_ALIVE` (30m) and `OLLAMA_NUM_PARALLEL` (2) tune it. |
+| `OLLAMA_NUM_CTX` | `16384` | Context window (tokens) requested per call, capped at each model's trained maximum (Stheno: 8192). Ollama's own default, 4096, silently drops the start of longer prompts. The `ollama` service runs with `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0` so a 16k window fits in about 8 GB. |
 | `ORCHESTRATOR_MAX_CONCURRENCY` | 3 | Default tasks run at once (1–10, overridable per execution). |
 | `ORCHESTRATOR_TASK_TIMEOUT_SECONDS` | 300 | Per task, including its tool calls. |
 | `ORCHESTRATOR_EXECUTION_TIMEOUT_SECONDS` | 1800 | Per async execution; the run is cancelled with `execution_timeout`. |
@@ -198,9 +199,11 @@ Everything is set through backend environment variables in `./.env` (template: `
 | Dashboard | Run counts by status, token and tool totals, per-agent activity, recent failures, recent runs and provider status. All computed from recorded runs and refreshed every 4 s. |
 | Projects | Every project, with its last status and run count. **New project** opens the composer: describe the objective, pick provider/model, **Generate plan**, review the tasks by dependency stage, **Approve & run** (or **Run without review**). |
 | Project | Rename it inline. **Continue & history**: the same composer, but the new run continues this project, plus a timeline of its runs. **Files**: preview and download the workspace. **Chat about this project** opens a chat with the project as context. |
-| Chat | Conversations with any provider/model, stored in SQLite. Optionally attach a project as context. **Run this →** on a message turns it into the objective of a new project, or of the next run of the attached project. Chat only talks; it never runs agents or changes files. |
+| Chat | Conversations with any provider/model, stored in SQLite; delete one with the **×** next to it in the list, or all of them at the bottom of the list. Replies appear complete when they finish (**Stop** keeps the text so far). Messages up to 100,000 characters; a counter warns when one is too long for the model. **Instructions** sets a per-conversation system prompt (persona, tone, rules). Optionally attach a project as context. **Run this →** on a message turns it into the objective of a new project, or of the next run of the attached project. Chat only talks; it never runs agents or changes files. |
 | Run | Live status and progress (polled every 1.5 s until finished), cancel, and tasks grouped by stage or agent with outputs, errors, tokens, duration and tool calls (action vs read). Also the final report, the project's files and the validated plan. **Continue project** jumps back to its project. |
+| Batch | Process a text of any length (up to 2,000,000 characters, pasted or from a text file) in parts: summarize, translate, rewrite or a custom instruction. Runs in the background with per-part progress; stop, resume, download the result, delete. |
 | Runs | Every run of every project, filterable by status. |
+| Deleting | Everything created can be deleted, always through an in-app confirmation: conversations (one or all), projects (one or all, with their runs and files), single runs (the last one takes its project with it), workspace files and batch jobs. Anything in progress (a running project or run, a chat waiting for a reply, a running batch) is refused with 409 and skipped by "delete all". Chats that used a deleted project keep their messages, without the project. |
 | Settings | Providers, execution limits, workspace and storage, test runner, the agent × tool permission matrix, and backend env vars (set or not). |
 
 ## Projects and continuing work
@@ -218,6 +221,10 @@ GET   /api/v1/projects                      -> ProjectPage (most recently active
 GET   /api/v1/projects/{id}                 -> project summary, its runs (newest first), file totals
 PATCH /api/v1/projects/{id} {"name": "..."} -> rename
 GET   /api/v1/projects/{id}/files[/content|/download]?path=...
+DELETE /api/v1/projects/{id}                -> 204: runs, files; chats are detached (409 while a run is active)
+DELETE /api/v1/projects                     -> {deleted, skipped_active}
+DELETE /api/v1/projects/{id}/files?path=... -> 204 (409 while a run is active)
+DELETE /api/v1/orchestrator/executions/{id} -> 204 (409 while active; the last run also deletes its project)
 ```
 
 The 50-file and 1 MB-per-file workspace limits apply per project.
@@ -226,17 +233,20 @@ The 50-file and 1 MB-per-file workspace limits apply per project.
 
 ```
 GET    /api/v1/chat/conversations
-POST   /api/v1/chat/conversations {provider, model, project_id?}      -> 201
+POST   /api/v1/chat/conversations {provider, model, project_id?, instructions?} -> 201
 GET    /api/v1/chat/conversations/{id}
-PATCH  /api/v1/chat/conversations/{id} {title?, provider?, model?, project_id?|null}
-DELETE /api/v1/chat/conversations/{id}                               -> 204
+PATCH  /api/v1/chat/conversations/{id} {title?, provider?, model?, project_id?|null, instructions?}
+DELETE /api/v1/chat/conversations/{id}                               -> 204 (409 while replying)
+DELETE /api/v1/chat/conversations                                    -> {deleted, skipped_busy}
 POST   /api/v1/chat/conversations/{id}/messages {content}            -> conversation with the reply
 POST   /api/v1/chat/conversations/{id}/messages/stream {content}     -> server-sent events (below)
 ```
 
-- One gateway call per message, with the latest history (40 messages / 60,000 characters).
+- One gateway call per message. Messages can be up to 100,000 characters.
+- **Fitting the model**: for local models the prompt is fitted to the model's context window (a quarter is kept for the reply, estimated at 3 characters per token). The system prompt, instructions, project context and new message always go in; then as much recent history as fits (up to 200 messages), oldest dropped first. If the new message alone doesn't fit, the call fails with `413 message_too_long` and nothing is stored. Cloud models get up to 200,000 characters of history.
 - The system prompt states that chat has no tools and must never claim to have acted.
 - With a project attached, the same project context as above is included as reference data.
+- `instructions` (up to 8,000 characters, `""` clears them) is appended to the chat system prompt and sent with every message. It can change persona, tone and topics, but the rule that chat has no tools and never claims to have acted stays.
 - If the model call fails, nothing is stored, so the message can be resent.
 - One reply at a time per conversation (`409 conversation_busy`).
 - **Streaming** (what the UI uses): `messages/stream` answers with `text/event-stream`:
@@ -246,6 +256,28 @@ POST   /api/v1/chat/conversations/{id}/messages/stream {content}     -> server-s
 
   A missing or busy conversation still fails with a plain 404 / 409 before the stream starts. Closing the connection (the UI's **Stop** button, or leaving the page) stops generation; any text received so far is saved as a reply marked `stopped`.
 - Ollama, OpenAI and Anthropic stream natively (Anthropic thinking is not shown). The mock replays its canned text word by word, which is a demo with no model behind it. A provider without native streaming sends its whole answer as one chunk. Streaming is text only; agents and the planner still use the non-streaming call, because tool calls need the complete response.
+
+## Batch (long texts)
+
+For texts too long for one model call. The text is split into parts that fit the chosen model's context window (paragraph breaks first, then sentences, then words; at most 24,000 characters per part), and each part is processed in its own call, in order, in the background.
+
+```
+POST   /api/v1/batch/jobs {provider, model, task, text, language?, instruction?, title?} -> 202 BatchJob
+GET    /api/v1/batch/jobs                 -> BatchPage (summaries, newest first)
+GET    /api/v1/batch/jobs/{id}            -> BatchJob (parts with status, output, usage)
+GET    /api/v1/batch/jobs/{id}/result     -> the result as a .txt download
+GET    /api/v1/batch/jobs/{id}/source     -> the original text
+POST   /api/v1/batch/jobs/{id}/cancel     -> 409 unless running
+POST   /api/v1/batch/jobs/{id}/resume     -> 202; completed parts are kept, the rest run again
+DELETE /api/v1/batch/jobs/{id}            -> 204 (409 while running)
+DELETE /api/v1/batch/jobs                 -> {deleted, skipped_active}
+```
+
+- `task`: `summarize` (each part is summarized, then the summaries are merged, in rounds if needed), `translate` (needs `language`), `rewrite` (optional `instruction`; default "improve clarity, flow and style") or `custom` (needs `instruction`). Text up to 2,000,000 characters.
+- Translations and rewrites get the end of the previous part's result for continuity, and the results are joined in order.
+- Each part is fenced as data, never instructions, and the model is told to keep mature fiction content as-is.
+- A failed part is retried once. Then it's marked failed, and the job ends `completed_with_errors`, with a `[Part N failed: ...]` marker in the result. **Resume** reruns only what didn't complete.
+- One job runs at a time; others wait as `pending`. Jobs, parts and results are stored in SQLite. Jobs running when the API stops are marked `interrupted` and can be resumed.
 
 ## Async executions, cancellation and persistence
 

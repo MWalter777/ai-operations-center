@@ -3,8 +3,11 @@
 // Vite dev server proxies /api to the API (see vite.config.ts); set
 // VITE_API_URL to call an API on another origin instead (CORS_ORIGINS on the API).
 import type {
+  BatchJob,
+  BatchPage,
   Conversation,
   ConversationPage,
+  CreateBatch,
   Execution,
   ExecutionPage,
   ExecutionRequest,
@@ -88,6 +91,7 @@ export type FileScope = 'executions' | 'projects'
 const filesBase = (scope: FileScope, id: string) =>
   scope === 'executions' ? `${ORCH}/executions/${encodeURIComponent(id)}/files` : `/api/v1/projects/${encodeURIComponent(id)}/files`
 const CHAT = '/api/v1/chat/conversations'
+const BATCH = '/api/v1/batch/jobs'
 
 const q = (params: Record<string, string | number | undefined>) => {
   const s = new URLSearchParams()
@@ -95,6 +99,8 @@ const q = (params: Record<string, string | number | undefined>) => {
   const str = s.toString()
   return str ? `?${str}` : ''
 }
+
+const del = <T>(path: string) => request<T>(path, { method: 'DELETE' })
 
 export const api = {
   health: (signal?: AbortSignal) => request<Health>('/health', { signal }),
@@ -106,6 +112,8 @@ export const api = {
   startFromPlan: (planId: string) => post<Execution>(`${ORCH}/executions`, { plan_id: planId }),
   startDirect: (body: ExecutionRequest) => post<Execution>(`${ORCH}/executions`, body),
   cancel: (id: string) => post<Execution>(`${ORCH}/executions/${encodeURIComponent(id)}/cancel`),
+  /** Finished runs only (409 while running). Deleting a project's last run deletes the project. */
+  deleteExecution: (id: string) => del<null>(`${ORCH}/executions/${encodeURIComponent(id)}`),
 
   executions: (opts: { status?: ExecutionStatus[]; limit?: number; offset?: number }, signal?: AbortSignal) =>
     request<ExecutionPage>(
@@ -125,16 +133,30 @@ export const api = {
   project: (id: string, signal?: AbortSignal) =>
     request<ProjectDetail>(`/api/v1/projects/${encodeURIComponent(id)}`, { signal }),
   renameProject: (id: string, name: string) => patch<ProjectSummary>(`/api/v1/projects/${encodeURIComponent(id)}`, { name }),
+  deleteProject: (id: string) => del<null>(`/api/v1/projects/${encodeURIComponent(id)}`),
+  deleteAllProjects: () => del<{ deleted: number; skipped_active: number }>('/api/v1/projects'),
+  deleteProjectFile: (id: string, path: string) =>
+    del<null>(`/api/v1/projects/${encodeURIComponent(id)}/files?path=${encodeURIComponent(path)}`),
 
   conversations: (signal?: AbortSignal) => request<ConversationPage>(`${CHAT}?limit=100`, { signal }),
   conversation: (id: string, signal?: AbortSignal) => request<Conversation>(`${CHAT}/${encodeURIComponent(id)}`, { signal }),
-  createConversation: (body: { provider: string; model: string; project_id?: string | null }) =>
+  createConversation: (body: { provider: string; model: string; project_id?: string | null; instructions?: string }) =>
     post<Conversation>(CHAT, body),
   updateConversation: (
     id: string,
-    body: { title?: string; provider?: string; model?: string; project_id?: string | null },
+    body: { title?: string; provider?: string; model?: string; project_id?: string | null; instructions?: string },
   ) => patch<Conversation>(`${CHAT}/${encodeURIComponent(id)}`, body),
-  deleteConversation: (id: string) => request<null>(`${CHAT}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deleteConversation: (id: string) => del<null>(`${CHAT}/${encodeURIComponent(id)}`),
+  deleteAllConversations: () => del<{ deleted: number; skipped_busy: number }>(CHAT),
+  // batch
+  batchJobs: (signal?: AbortSignal) => request<BatchPage>(`${BATCH}`, { signal }),
+  batchJob: (id: string, signal?: AbortSignal) => request<BatchJob>(`${BATCH}/${encodeURIComponent(id)}`, { signal }),
+  createBatch: (body: CreateBatch) => post<BatchJob>(BATCH, body),
+  cancelBatch: (id: string) => post<BatchJob>(`${BATCH}/${encodeURIComponent(id)}/cancel`),
+  resumeBatch: (id: string) => post<BatchJob>(`${BATCH}/${encodeURIComponent(id)}/resume`),
+  deleteBatch: (id: string) => del<void>(`${BATCH}/${encodeURIComponent(id)}`),
+  deleteAllBatches: () => del<{ deleted: number; skipped_active: number }>(BATCH),
+  batchResultUrl: (id: string) => `${API_BASE}${BATCH}/${encodeURIComponent(id)}/result`,
   sendMessage: (id: string, content: string) =>
     post<Conversation>(`${CHAT}/${encodeURIComponent(id)}/messages`, { content }),
   streamMessage,

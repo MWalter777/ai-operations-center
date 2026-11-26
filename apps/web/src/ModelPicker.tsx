@@ -11,12 +11,15 @@ export function ModelPicker({
   onChange,
   compact = false,
   showErrors = false,
+  onOpen,
 }: {
   providers: ProviderInfo[] | undefined
   value: ModelChoice
   onChange: (next: ModelChoice) => void
   compact?: boolean
   showErrors?: boolean
+  /** Called when a dropdown is opened/focused: lets the page refresh the model list. */
+  onOpen?: () => void
 }) {
   const provider = providers?.find((p) => p.name === value.provider)
   const models = modelsFor(provider)
@@ -39,7 +42,7 @@ export function ModelPicker({
     <div className={compact ? 'picker compact' : 'form-row'}>
       <label className="field">
         {!compact && <span>Provider</span>}
-        <select value={value.provider} onChange={(e) => chooseProvider(e.target.value)} aria-label="Provider">
+        <select value={value.provider} onChange={(e) => chooseProvider(e.target.value)} onFocus={onOpen} aria-label="Provider">
           {!provider && <option value={value.provider}>{value.provider}</option>}
           {(providers ?? []).map((p) => (
             <option key={p.name} value={p.name}>
@@ -53,6 +56,7 @@ export function ModelPicker({
         {models.length > 0 && (
           <select
             aria-label="Model"
+            onFocus={onOpen}
             value={custom ? CUSTOM : value.model}
             onChange={(e) => {
               if (e.target.value === CUSTOM) {

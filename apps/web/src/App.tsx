@@ -1,6 +1,7 @@
 import { api } from './api/client'
 import { Empty } from './components'
 import { href, useResource, useRoute } from './lib'
+import { Batch } from './pages/Batch'
 import { Chat } from './pages/Chat'
 import { Dashboard } from './pages/Dashboard'
 import { ExecutionDetail } from './pages/ExecutionDetail'
@@ -12,6 +13,7 @@ const NAV = [
   { path: '/', label: 'Dashboard', match: [''] },
   { path: '/projects', label: 'Projects', match: ['projects', 'new', 'workspaces'] },
   { path: '/chat', label: 'Chat', match: ['chat'] },
+  { path: '/batch', label: 'Batch', match: ['batch'] },
   { path: '/executions', label: 'Runs', match: ['executions'] },
   { path: '/settings', label: 'Settings', match: ['settings'] },
 ]
@@ -37,6 +39,7 @@ export default function App() {
   else if (section === 'projects' && sub) page = <ProjectDetailPage key={sub} route={route} />
   else if (section === 'projects' || section === 'workspaces') page = <Projects />
   else if (section === 'chat') page = <Chat key={`${sub ?? ''}|${route.query.get('project') ?? ''}`} route={route} />
+  else if (section === 'batch') page = <Batch route={route} />
   else if (section === 'executions' && sub) page = <ExecutionDetail key={sub} route={route} />
   else if (section === 'executions') page = <Executions route={route} />
   else if (section === 'settings') page = <Settings />
