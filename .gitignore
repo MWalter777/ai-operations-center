@@ -3,3 +3,8 @@ __pycache__/
 .pytest_cache/
 .env
 apps/web/.pnpm-store/
+# Files agents write at runtime (workspace/<execution_id>/)
+/workspace/
+# Execution history (SQLite)
+/storage/*.db
+/storage/*.db-journal

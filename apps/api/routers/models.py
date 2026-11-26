@@ -2,6 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from core.model_gateway import (
     GenerateRequest,
@@ -16,6 +17,7 @@ from core.model_gateway import (
     ProviderNotImplementedError,
     ProviderRateLimitError,
     ProviderTimeoutError,
+    ProviderUnavailableError,
 )
 
 router = APIRouter(prefix="/api/v1/models", tags=["models"])
@@ -31,6 +33,7 @@ ERROR_STATUS: dict[type[ModelGatewayError], int] = {
     ProviderBadRequestError: status.HTTP_400_BAD_REQUEST,
     ProviderRateLimitError: status.HTTP_429_TOO_MANY_REQUESTS,
     ProviderTimeoutError: status.HTTP_504_GATEWAY_TIMEOUT,
+    ProviderUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
     ProviderAlreadyRegisteredError: status.HTTP_409_CONFLICT,
 }
 
@@ -60,3 +63,46 @@ async def generate(
     gateway: Annotated[ModelGateway, Depends(get_model_gateway)],
 ) -> GenerateResponse:
     return await gateway.generate(body)
+
+
+class ProviderInfo(BaseModel):
+    """Public provider status. Says *whether* a provider is configured, never with what."""
+
+    name: str
+    label: str
+    kind: str  # "cloud" | "local" | "demo"
+    configured: bool
+    supports_tools: bool
+    supports_json: bool = True
+    suggested_models: list[str]
+    installed_models: list[str] | None = None  # Ollama only, when reachable
+    reachable: bool | None = None  # Ollama only
+    required_env: list[str]
+    notes: str
+
+
+@router.get("/providers", response_model=list[ProviderInfo])
+async def list_providers(
+    gateway: Annotated[ModelGateway, Depends(get_model_gateway)],
+) -> list[ProviderInfo]:
+    infos = []
+    for name in gateway.registry.names():
+        provider = gateway.registry.get(name)
+        info = ProviderInfo(
+            name=name,
+            label=getattr(provider, "label", "") or name,
+            kind=getattr(provider, "kind", "cloud"),
+            configured=bool(getattr(provider, "is_configured", True)),
+            supports_tools=bool(getattr(provider, "supports_tools", False)),
+            suggested_models=list(getattr(provider, "suggested_models", ())),
+            required_env=list(getattr(provider, "required_env", ())),
+            notes=getattr(provider, "notes", ""),
+        )
+        list_models = getattr(provider, "list_models", None)
+        if list_models is not None:
+            installed = await list_models()
+            info.reachable = installed is not None
+            info.installed_models = installed
+            info.configured = installed is not None
+        infos.append(info)
+    return infos

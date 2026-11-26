@@ -1,10 +1,12 @@
 """Deterministic offline provider for tests and local development."""
 
+import asyncio
 import json
 import re
+from collections.abc import AsyncIterator
 
 from ..base import ModelProvider
-from ..schemas import GenerateRequest, GenerateResponse, ResponseFormat, Role, Usage
+from ..schemas import GenerateRequest, GenerateResponse, ResponseFormat, Role, StreamEvent, Usage
 
 _JSON_BLOCK = re.compile(r"```json\s*(.*?)```", re.DOTALL)
 
@@ -24,6 +26,13 @@ class MockProvider(ModelProvider):
     """
 
     name = "mock"
+    label = "Mock (demo)"
+    kind = "demo"
+    suggested_models = ("mock-model",)
+    notes = (
+        "Demonstration/testing provider. No reasoning: every agent returns a fixed example "
+        "answer, and it cannot call tools, so no files are written."
+    )
 
     async def generate(self, request: GenerateRequest) -> GenerateResponse:
         last_user = next(
@@ -50,6 +59,17 @@ class MockProvider(ModelProvider):
             finish_reason="length" if truncated else "stop",
             metadata={"mock": True, "temperature": request.temperature},
         )
+
+    supports_streaming = True
+    stream_delay = 0.03  # seconds between words, so the UI visibly streams
+
+    async def stream(self, request: GenerateRequest) -> AsyncIterator[StreamEvent]:
+        """Replays the canned answer in word-sized chunks (no model is involved)."""
+        response = await self.generate(request)
+        for chunk in re.findall(r"\S+\s*|\s+", response.content):
+            await asyncio.sleep(self.stream_delay)
+            yield StreamEvent(type="delta", text=chunk)
+        yield StreamEvent(type="done", response=response)
 
     @staticmethod
     def _json_example(request: GenerateRequest) -> str | None:

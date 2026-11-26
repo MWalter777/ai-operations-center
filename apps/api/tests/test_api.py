@@ -34,7 +34,7 @@ def test_health_endpoint_unchanged(client):
     assert response.json() == {
         "status": "healthy",
         "service": "ai-operations-center",
-        "version": "0.1.0",
+        "version": "1.0.0",
     }
 
 
@@ -95,9 +95,10 @@ def test_generate_provider_failure_is_502(client):
 
 
 def test_default_app_wiring(monkeypatch):
-    """Without overrides the real app registry is used; scaffolded providers map to 501/503."""
+    """Without overrides the real app registry is used; unavailable/unconfigured providers map to 503."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(app.state.model_gateway.registry.get("ollama"), "base_url", "http://127.0.0.1:9")
     with TestClient(app) as client:
         assert client.post(URL, json=body()).status_code == 200
-        assert client.post(URL, json=body(provider="ollama")).status_code == 501
+        assert client.post(URL, json=body(provider="ollama")).status_code == 503
         assert client.post(URL, json=body(provider="openai")).status_code == 503

@@ -1,7 +1,34 @@
-"""Orchestrator Core: objective -> validated execution plan (no execution yet)."""
+"""Orchestrator Core: objective -> validated plan -> agent execution."""
 
-from .errors import InvalidModelResponseError, InvalidPlanError, OrchestratorError
+from .errors import (
+    ExecutionAlreadyStartedError,
+    ExecutionNotActiveError,
+    ExecutionNotFoundError,
+    InvalidModelResponseError,
+    InvalidPlanError,
+    OrchestratorError,
+    PlanDraftNotFoundError,
+    ProjectBusyError,
+    ProjectNotFoundError,
+)
+from .execution import (
+    Execution,
+    ExecutionPage,
+    ExecutionRegistry,
+    ExecutionRequest,
+    ExecutionStatus,
+    ExecutionSummary,
+    ProjectPage,
+    ProjectSummary,
+    StartExecutionRequest,
+    TaskError,
+    TaskRun,
+)
+from .executor import ExecutionEngine, build_report, execute_objective, mark_interrupted
+from .manager import ExecutionManager, PlanDraft, PlanDraftStore
+from .store import ExecutionStore, default_database_path
 from .planner import Orchestrator, extract_json_object
+from .projects import build_project_context
 from .schemas import (
     AgentType,
     ExecutionPlan,
@@ -14,7 +41,34 @@ from .schemas import (
 
 __all__ = [
     "AgentType",
+    "Execution",
+    "ExecutionAlreadyStartedError",
+    "ExecutionManager",
+    "ExecutionNotActiveError",
+    "ExecutionPage",
+    "ExecutionStore",
+    "ExecutionSummary",
+    "PlanDraft",
+    "PlanDraftNotFoundError",
+    "PlanDraftStore",
+    "ProjectBusyError",
+    "ProjectNotFoundError",
+    "ProjectPage",
+    "ProjectSummary",
+    "build_project_context",
+    "StartExecutionRequest",
+    "default_database_path",
+    "mark_interrupted",
+    "ExecutionEngine",
+    "ExecutionNotFoundError",
     "ExecutionPlan",
+    "ExecutionRegistry",
+    "ExecutionRequest",
+    "ExecutionStatus",
+    "TaskError",
+    "TaskRun",
+    "build_report",
+    "execute_objective",
     "InvalidModelResponseError",
     "InvalidPlanError",
     "Orchestrator",

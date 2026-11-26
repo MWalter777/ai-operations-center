@@ -1,3 +1,11 @@
+import os
+import tempfile
+
+# Before any test module imports `main`: never touch the real execution history,
+# and keep run_tests unregistered unless a test sets up its own runner.
+os.environ["AOC_DATABASE_PATH"] = os.path.join(tempfile.mkdtemp(prefix="aoc-test-"), "aoc.db")
+os.environ.pop("RUNNER_URL", None)
+
 import pytest
 
 from core.model_gateway import (

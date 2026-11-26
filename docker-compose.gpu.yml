@@ -1,0 +1,13 @@
+# NVIDIA GPU for Ollama. Enable with either:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+# or, in .env:  COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml  and  COMPOSE_PATH_SEPARATOR=:
+# Needs the NVIDIA driver (Docker Desktop/WSL2) or nvidia-container-toolkit (Linux).
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

@@ -93,7 +93,8 @@ def test_plan_invalid_plan_includes_details(client, scripted):
     assert error["details"] == ["Circular dependency among tasks: a, b"]
 
 
-def test_default_app_wiring_uses_real_mock():
+def test_default_app_wiring_uses_real_mock(monkeypatch):
+    monkeypatch.setattr(app.state.model_gateway.registry.get("ollama"), "base_url", "http://127.0.0.1:9")
     with TestClient(app) as client:
         assert client.post(URL, json=body()).status_code == 200
-        assert client.post(URL, json=body(provider="ollama")).status_code == 501
+        assert client.post(URL, json=body(provider="ollama")).status_code == 503

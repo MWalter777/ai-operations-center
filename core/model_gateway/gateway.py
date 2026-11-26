@@ -2,10 +2,11 @@
 
 import logging
 import time
+from collections.abc import AsyncIterator
 
-from .base import ModelGatewayError, ProviderError
+from .base import ModelGatewayError, ProviderCapabilityError, ProviderError
 from .registry import ProviderRegistry
-from .schemas import GenerateRequest, GenerateResponse
+from .schemas import GenerateRequest, GenerateResponse, StreamEvent
 
 logger = logging.getLogger(__name__)
 
@@ -14,8 +15,50 @@ class ModelGateway:
     def __init__(self, registry: ProviderRegistry) -> None:
         self.registry = registry
 
+    def supports_tools(self, provider: str) -> bool:
+        return bool(getattr(self.registry.get(provider), "supports_tools", False))
+
+    async def stream(self, request: GenerateRequest) -> AsyncIterator[StreamEvent]:
+        """Stream text as it is generated. Text and JSON only: tool calls need the
+        complete response, so tool requests must use ``generate``. Providers
+        without native streaming yield the whole answer as one delta."""
+        provider = self.registry.get(request.provider)
+        if request.uses_tools:
+            raise ProviderCapabilityError("Streaming does not support tool calling; use generate.",
+                                          provider=request.provider)
+        started = time.perf_counter()
+        try:
+            async for event in provider.stream(request):
+                if event.type == "done" and event.response is not None:
+                    response = event.response
+                    yield StreamEvent(type="done", response=response.model_copy(update={
+                        "provider": request.provider,
+                        "model": response.model or request.model,
+                        "metadata": {**response.metadata,
+                                     "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                                     "streamed": bool(getattr(provider, "supports_streaming", False))},
+                    }))
+                    return
+                if event.text:
+                    yield event
+        except ModelGatewayError:
+            raise
+        except Exception as exc:
+            logger.exception("Provider '%s' failed while streaming", request.provider)
+            raise ProviderError(
+                f"Provider '{request.provider}' failed: {type(exc).__name__}", provider=request.provider
+            ) from exc
+        raise ProviderError(f"Provider '{request.provider}' ended the stream without a result.",
+                            provider=request.provider)
+
     async def generate(self, request: GenerateRequest) -> GenerateResponse:
         provider = self.registry.get(request.provider)
+        if request.uses_tools and not getattr(provider, "supports_tools", False):
+            # Never silently drop tools: the caller must know they were not offered.
+            raise ProviderCapabilityError(
+                f"Provider '{request.provider}' does not support tool calling.",
+                provider=request.provider,
+            )
 
         started = time.perf_counter()
         try:

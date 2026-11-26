@@ -6,6 +6,7 @@ from .base import (
     ProviderAlreadyRegisteredError,
     ProviderAuthenticationError,
     ProviderBadRequestError,
+    ProviderCapabilityError,
     ProviderError,
     ProviderInvalidResponseError,
     ProviderNotConfiguredError,
@@ -14,12 +15,25 @@ from .base import (
     ProviderRateLimitError,
     ProviderRefusalError,
     ProviderTimeoutError,
+    ProviderUnavailableError,
 )
 from .gateway import ModelGateway
 from .registry import ProviderRegistry
-from .schemas import GenerateRequest, GenerateResponse, Message, ResponseFormat, Role, Usage
+from .schemas import (
+    GenerateRequest,
+    GenerateResponse,
+    StreamEvent,
+    Message,
+    ResponseFormat,
+    Role,
+    ToolCall,
+    ToolDefinition,
+    ToolResult,
+    Usage,
+)
 
 __all__ = [
+    "StreamEvent",
     "GenerateRequest",
     "GenerateResponse",
     "Message",
@@ -29,6 +43,7 @@ __all__ = [
     "ProviderAlreadyRegisteredError",
     "ProviderAuthenticationError",
     "ProviderBadRequestError",
+    "ProviderCapabilityError",
     "ProviderError",
     "ProviderInvalidResponseError",
     "ProviderNotConfiguredError",
@@ -37,8 +52,12 @@ __all__ = [
     "ProviderRateLimitError",
     "ProviderRefusalError",
     "ProviderTimeoutError",
+    "ProviderUnavailableError",
     "ProviderRegistry",
     "ResponseFormat",
     "Role",
+    "ToolCall",
+    "ToolDefinition",
+    "ToolResult",
     "Usage",
 ]

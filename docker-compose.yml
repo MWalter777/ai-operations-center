@@ -1,11 +1,20 @@
+# AI Operations Center: `docker compose up --build`
+#   Web UI   http://localhost:5173
+#   API      http://localhost:8000   (docs: /docs)
+# Configuration comes from ./.env (git-ignored; template: .env.example).
 services:
   api:
-    image: python:3.12-slim
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
     container_name: aoc-api
     working_dir: /app
+    # Hot reload for development. Runtime data dirs are excluded so files that
+    # agents write (and the SQLite history) never restart the API.
     command: >
-      sh -c "pip install --no-cache-dir -r requirements.txt &&
-             uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
+      uvicorn main:app --host 0.0.0.0 --port 8000
+      --reload --reload-dir /app
+      --reload-exclude /app/workspace --reload-exclude /app/storage
     ports:
       - '8000:8000'
     volumes:
@@ -16,33 +25,113 @@ services:
     environment:
       PYTHONUNBUFFERED: '1'
       PYTHONDONTWRITEBYTECODE: '1'
-      # Read from the shell or from ./.env (git-ignored). Empty = not configured.
+      # Secrets: read from the shell or ./.env. Empty = provider not configured.
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
       ANTHROPIC_TIMEOUT_SECONDS: ${ANTHROPIC_TIMEOUT_SECONDS:-}
       ANTHROPIC_REFUSAL_FALLBACK: ${ANTHROPIC_REFUSAL_FALLBACK:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      ORCHESTRATOR_MAX_CONCURRENCY: ${ORCHESTRATOR_MAX_CONCURRENCY:-}
+      ORCHESTRATOR_TASK_TIMEOUT_SECONDS: ${ORCHESTRATOR_TASK_TIMEOUT_SECONDS:-}
+      ORCHESTRATOR_EXECUTION_TIMEOUT_SECONDS: ${ORCHESTRATOR_EXECUTION_TIMEOUT_SECONDS:-}
+      ORCHESTRATOR_MAX_TOOL_CALLS: ${ORCHESTRATOR_MAX_TOOL_CALLS:-}
+      AOC_DATABASE_PATH: /app/storage/aoc.db
+      RUNNER_URL: http://runner:8001
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+    extra_hosts:
+      - 'host.docker.internal:host-gateway' # optional: OLLAMA_BASE_URL=http://host.docker.internal:11434 for a host install
+    networks: [default, sandbox]
+    depends_on:
+      runner:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      start_period: 15s
+      retries: 6
+    restart: unless-stopped
+
+  # Sandbox for the run_tests tool: executes pytest on copies of agent
+  # workspaces. No internet (internal network), no secrets, read-only
+  # workspace and root filesystem, non-root user, no capabilities, limits.
+  runner:
+    build: ./apps/runner
+    container_name: aoc-runner
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    volumes:
+      - ./workspace:/workspace:ro
+    environment:
+      RUNNER_TIMEOUT_SECONDS: ${RUNNER_TIMEOUT_SECONDS:-60}
+      RUNNER_MEMORY_MB: ${RUNNER_MEMORY_MB:-768}
+      RUNNER_MAX_PARALLEL: '2'
+    networks: [sandbox]
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 2g
+    cpus: 1.0
+    restart: unless-stopped
+
+  # Local models. Only the API can reach it (no published port, no auth needed).
+  # Pull models with: docker compose exec ollama ollama pull <model>
+  # GPU: add docker-compose.gpu.yml (see README); CPU-only otherwise.
+  ollama:
+    image: ollama/ollama:0.40.18
+    container_name: aoc-ollama
+    volumes:
+      - ollama_models:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m} # keep the model loaded between agent calls
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-2}
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 6
     restart: unless-stopped
 
   web:
-    image: node:22-bookworm-slim
+    build: ./apps/web
     container_name: aoc-web
     working_dir: /app
-    command: >
-      sh -c "corepack enable &&
-             pnpm install &&
-             pnpm dev --host 0.0.0.0"
+    # Reinstall only if the lockfile changed (fast no-op otherwise), then serve.
+    command: sh -c "pnpm install --frozen-lockfile && pnpm dev --host 0.0.0.0"
     ports:
       - '5173:5173'
     volumes:
       - ./apps/web:/app
       - web_node_modules:/app/node_modules
-      - pnpm_store:/pnpm/store
     environment:
       CHOKIDAR_USEPOLLING: 'true'
-      COREPACK_HOME: /pnpm/corepack
-      PNPM_HOME: /pnpm
+      # The browser calls /api on the web origin; Vite proxies it to the API.
+      VITE_API_PROXY_TARGET: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      # Node start-up alone can take a few seconds while Vite polls the bind mount.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 10s
+      start_period: 60s
+      retries: 5
     restart: unless-stopped
+
+networks:
+  default:
+  sandbox:
+    internal: true # no route to the internet
 
 volumes:
   web_node_modules:
-  pnpm_store:
+  ollama_models: # downloaded models survive container rebuilds

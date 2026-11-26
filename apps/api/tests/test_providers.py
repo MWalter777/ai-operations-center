@@ -1,6 +1,6 @@
 import pytest
 
-from core.model_gateway import ProviderNotConfiguredError, ProviderNotImplementedError
+from core.model_gateway import ProviderNotConfiguredError
 from core.model_gateway.providers import (
     AnthropicProvider,
     MockProvider,
@@ -42,11 +42,13 @@ async def test_keyed_providers_require_api_key(monkeypatch, provider_cls, env_va
         await provider_cls().generate(make_request(provider=provider_cls.name))
 
 
-# Anthropic is implemented now; its HTTP behavior is covered in test_anthropic.py.
-@pytest.mark.parametrize("provider", [OpenAIProvider(api_key="test"), OllamaProvider()])
-async def test_scaffolded_providers_are_not_implemented_yet(provider):
-    with pytest.raises(ProviderNotImplementedError):
-        await provider.generate(make_request(provider=provider.name))
+# All providers are implemented now; HTTP behavior is covered in test_anthropic.py
+# and test_openai_ollama.py. An unreachable Ollama server is a clear 503-class error.
+async def test_unreachable_ollama_is_reported_as_unavailable():
+    from core.model_gateway import ProviderUnavailableError
+
+    with pytest.raises(ProviderUnavailableError, match="Is Ollama running"):
+        await OllamaProvider(base_url="http://127.0.0.1:9").generate(make_request(provider="ollama"))
 
 
 def test_anthropic_payload_lifts_system_prompt():

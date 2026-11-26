@@ -16,8 +16,14 @@ class AgentType(StrEnum):
 
 
 class TaskStatus(StrEnum):
-    # Execution states (running, completed, failed, ...) arrive with task execution.
+    # Plans always start every task as PENDING (the planner discards model-sent
+    # statuses); the other states are set only by the execution engine.
     PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    CANCELLED = "cancelled"  # stopped by a cancel request, an execution timeout or an API restart
 
 
 class PlanTask(BaseModel):

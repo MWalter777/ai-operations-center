@@ -1,122 +1,71 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { api } from './api/client'
+import { Empty } from './components'
+import { href, useResource, useRoute } from './lib'
+import { Chat } from './pages/Chat'
+import { Dashboard } from './pages/Dashboard'
+import { ExecutionDetail } from './pages/ExecutionDetail'
+import { Executions } from './pages/Executions'
+import { NewProject, ProjectDetailPage, Projects } from './pages/Projects'
+import { Settings } from './pages/Settings'
 
-function App() {
-  const [count, setCount] = useState(0)
+const NAV = [
+  { path: '/', label: 'Dashboard', match: [''] },
+  { path: '/projects', label: 'Projects', match: ['projects', 'new', 'workspaces'] },
+  { path: '/chat', label: 'Chat', match: ['chat'] },
+  { path: '/executions', label: 'Runs', match: ['executions'] },
+  { path: '/settings', label: 'Settings', match: ['settings'] },
+]
 
+function ApiStatus() {
+  const health = useResource('health', (s) => api.health(s), { pollMs: 10000, keepPolling: () => true })
+  const ok = !!health.data && !health.error
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+    <div className={`api-status ${health.loading ? '' : ok ? 'ok' : 'bad'}`} title={health.error?.message}>
+      <span className="dot" />
+      {health.loading ? 'connecting…' : ok ? `API v${health.data?.version}` : 'API offline'}
+    </div>
   )
 }
 
-export default App
+export default function App() {
+  const route = useRoute()
+  const [section, sub] = route.path
+
+  let page
+  if (section === undefined) page = <Dashboard />
+  else if ((section === 'projects' && sub === 'new') || section === 'new') page = <NewProject />
+  else if (section === 'projects' && sub) page = <ProjectDetailPage key={sub} route={route} />
+  else if (section === 'projects' || section === 'workspaces') page = <Projects />
+  else if (section === 'chat') page = <Chat key={`${sub ?? ''}|${route.query.get('project') ?? ''}`} route={route} />
+  else if (section === 'executions' && sub) page = <ExecutionDetail key={sub} route={route} />
+  else if (section === 'executions') page = <Executions route={route} />
+  else if (section === 'settings') page = <Settings />
+  else
+    page = (
+      <Empty title="Page not found">
+        <a href={href('/')}>Go to the dashboard</a>
+      </Empty>
+    )
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <a className="brand" href={href('/')}>
+          <span className="logo">◆</span> AI Operations Center
+        </a>
+        <nav className="nav">
+          {NAV.map((n) => (
+            <a key={n.path} href={href(n.path)} className={n.match.includes(section ?? '') ? 'on' : ''}>
+              {n.label}
+            </a>
+          ))}
+        </nav>
+        <a className="btn btn-primary btn-sm topbar-cta" href={href('/projects/new')}>
+          + New project
+        </a>
+        <ApiStatus />
+      </header>
+      <main className={`main ${section === 'chat' ? 'main-chat' : ''}`}>{page}</main>
+    </div>
+  )
+}

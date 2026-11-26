@@ -2,11 +2,139 @@
 
 Modular multi-agent platform. FastAPI backend (`apps/api`), React + TypeScript + Vite frontend (`apps/web`), shared Python modules (`core/`), all run with Docker Compose.
 
-## Running
+## Quick start
+
+Only Docker is required; nothing runs on the host.
 
 ```sh
-docker compose up -d     # API on http://localhost:8000 (docs at /docs), web on http://localhost:5173
+cp .env.example .env          # optional: add ANTHROPIC_API_KEY / OPENAI_API_KEY
+docker compose up --build     # first run builds three images
 ```
+
+| What | URL |
+| --- | --- |
+| Web app | http://localhost:5173 |
+| API | http://localhost:8000 |
+| API docs (Swagger) | http://localhost:8000/docs |
+
+**Local models with Ollama:** Compose also runs Ollama 0.40.18 (`ollama` service, models stored in the `ollama_models` volume). It is reachable only from the API, with no published port. `llama3.2:3b` is installed; pull others with `docker compose exec ollama ollama pull <model>`. They then appear in the model list on **New execution**. Ollama is text only: agents can't write files or run tests with it.
+
+To use an NVIDIA GPU, add `docker-compose.gpu.yml`. The local `.env` already sets `COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml` (with `COMPOSE_PATH_SEPARATOR=:`); on a machine without a GPU, remove those two lines. To use an Ollama installed on the host instead, set `OLLAMA_BASE_URL=http://host.docker.internal:11434`.
+
+Without any key, pick the **Mock (demo)** provider. It exercises the whole workflow (plan, review, approve, run, history) with canned answers. It does not reason, call tools or write files. Real work needs `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` (both support tools) or a local Ollama (text only).
+
+### Services
+
+| Service | Image | Role |
+| --- | --- | --- |
+| `api` (`aoc-api`) | `apps/api/Dockerfile` | FastAPI with hot reload. Holds the provider keys. Mounts `workspace/` and `storage/`. |
+| `runner` (`aoc-runner`) | `apps/runner/Dockerfile` | Sandbox that runs `pytest` for the `run_tests` tool. No internet, no secrets, read-only. |
+| `ollama` (`aoc-ollama`) | `ollama/ollama:0.40.18` | Local LLM server for the `ollama` provider. GPU through `docker-compose.gpu.yml`. |
+| `web` (`aoc-web`) | `apps/web/Dockerfile` | Vite dev server. Proxies `/api` and `/health` to `api`, so the browser only talks to one origin. |
+
+All three have health checks. `web` starts once `api` is healthy, and `api` starts once `runner` is healthy. `docker compose ps` shows their state.
+
+### Configuration
+
+Everything is set through backend environment variables in `./.env` (template: `.env.example`). After a change, run `docker compose up -d api`; `restart` does not reload env. The **Settings** page shows the effective values, and for secrets only whether they are set.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | – | Enables `anthropic` (text, JSON, tools). |
+| `OPENAI_API_KEY` | – | Enables `openai` (text, JSON, tools). `OPENAI_BASE_URL` points it at any Chat Completions compatible server. |
+| `OLLAMA_BASE_URL` | `http://ollama:11434` | The bundled Ollama service (text and JSON, no tools). `OLLAMA_KEEP_ALIVE` (30m) and `OLLAMA_NUM_PARALLEL` (2) tune it. |
+| `ORCHESTRATOR_MAX_CONCURRENCY` | 3 | Default tasks run at once (1–10, overridable per execution). |
+| `ORCHESTRATOR_TASK_TIMEOUT_SECONDS` | 300 | Per task, including its tool calls. |
+| `ORCHESTRATOR_EXECUTION_TIMEOUT_SECONDS` | 1800 | Per async execution; the run is cancelled with `execution_timeout`. |
+| `ORCHESTRATOR_MAX_TOOL_CALLS` | 10 | Tool calls per task (1–25). |
+| `RUNNER_TIMEOUT_SECONDS` / `RUNNER_MEMORY_MB` | 60 / 768 | Limits per `run_tests` run. |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Only needed when the UI calls the API cross-origin (`VITE_API_URL`). |
+
+`AOC_DATABASE_PATH` and `RUNNER_URL` are set by Compose. Keys are never sent to the browser.
+
+## Web app
+
+`apps/web`: React 19 + TypeScript with no UI or router dependencies. It uses a hash router, so every view survives a refresh and can be bookmarked. All requests go through `src/api/client.ts`, with typed models in `src/api/types.ts`.
+
+| Page | What it does |
+| --- | --- |
+| Dashboard | Run counts by status, token and tool totals, per-agent activity, recent failures, recent runs and provider status. All computed from recorded runs and refreshed every 4 s. |
+| Projects | Every project, with its last status and run count. **New project** opens the composer: describe the objective, pick provider/model, **Generate plan**, review the tasks by dependency stage, **Approve & run** (or **Run without review**). |
+| Project | Rename it inline. **Continue & history**: the same composer, but the new run continues this project, plus a timeline of its runs. **Files**: preview and download the workspace. **Chat about this project** opens a chat with the project as context. |
+| Chat | Conversations with any provider/model, stored in SQLite. Optionally attach a project as context. **Run this →** on a message turns it into the objective of a new project, or of the next run of the attached project. Chat only talks; it never runs agents or changes files. |
+| Run | Live status and progress (polled every 1.5 s until finished), cancel, and tasks grouped by stage or agent with outputs, errors, tokens, duration and tool calls (action vs read). Also the final report, the project's files and the validated plan. **Continue project** jumps back to its project. |
+| Runs | Every run of every project, filterable by status. |
+| Settings | Providers, execution limits, workspace and storage, test runner, the agent × tool permission matrix, and backend env vars (set or not). |
+
+## Projects and continuing work
+
+A **project** is one workspace (`workspace/<project_id>/`) plus every run that worked on it. A new run without `project_id` starts a new project, whose id equals that run's id. Runs recorded before projects existed are each their own project; their files were already in that directory.
+
+To continue a project, pass `project_id` to `POST /orchestrator/plans`, `POST /orchestrator/executions` or `POST /orchestrator/execute`. Then:
+
+- Agents work in the **same workspace**, so they edit existing files (tool-capable providers) instead of starting over.
+- The planner and every agent receive a fenced **project context**: the latest 6 runs (objective, plan, task summaries, errors), the file list (up to 100) and the contents of small text files (up to 12,000 characters). Agents with `read_file` can read the rest.
+- A project runs **one execution at a time**: starting another while one is active returns `409 project_busy`. An unknown project returns `404 project_not_found`.
+
+```
+GET   /api/v1/projects                      -> ProjectPage (most recently active first)
+GET   /api/v1/projects/{id}                 -> project summary, its runs (newest first), file totals
+PATCH /api/v1/projects/{id} {"name": "..."} -> rename
+GET   /api/v1/projects/{id}/files[/content|/download]?path=...
+```
+
+The 50-file and 1 MB-per-file workspace limits apply per project.
+
+## Chat
+
+```
+GET    /api/v1/chat/conversations
+POST   /api/v1/chat/conversations {provider, model, project_id?}      -> 201
+GET    /api/v1/chat/conversations/{id}
+PATCH  /api/v1/chat/conversations/{id} {title?, provider?, model?, project_id?|null}
+DELETE /api/v1/chat/conversations/{id}                               -> 204
+POST   /api/v1/chat/conversations/{id}/messages {content}            -> conversation with the reply
+POST   /api/v1/chat/conversations/{id}/messages/stream {content}     -> server-sent events (below)
+```
+
+- One gateway call per message, with the latest history (40 messages / 60,000 characters).
+- The system prompt states that chat has no tools and must never claim to have acted.
+- With a project attached, the same project context as above is included as reference data.
+- If the model call fails, nothing is stored, so the message can be resent.
+- One reply at a time per conversation (`409 conversation_busy`).
+- **Streaming** (what the UI uses): `messages/stream` answers with `text/event-stream`:
+  - `delta` `{"text"}`: the next piece of the reply, as the model produces it;
+  - `done`: the saved conversation, the same shape as the non-streaming endpoint returns;
+  - `error` `{"error": {code, message, provider}}`: the model call failed and nothing was stored.
+
+  A missing or busy conversation still fails with a plain 404 / 409 before the stream starts. Closing the connection (the UI's **Stop** button, or leaving the page) stops generation; any text received so far is saved as a reply marked `stopped`.
+- Ollama, OpenAI and Anthropic stream natively (Anthropic thinking is not shown). The mock replays its canned text word by word, which is a demo with no model behind it. A provider without native streaming sends its whole answer as one chunk. Streaming is text only; agents and the planner still use the non-streaming call, because tool calls need the complete response.
+
+## Async executions, cancellation and persistence
+
+```
+POST /api/v1/orchestrator/plans                  -> 201 PlanDraft (plan_id, plan, usage; valid 1 h, single use)
+POST /api/v1/orchestrator/executions {plan_id}   -> 202 Execution (runs the approved plan)
+POST /api/v1/orchestrator/executions {objective, provider, model, ...} -> 202 (status "planning", plans in background)
+GET  /api/v1/orchestrator/executions?status=failed,cancelled&limit=50&offset=0 -> ExecutionPage (newest first)
+GET  /api/v1/orchestrator/executions/{id}        -> Execution (live while running)
+POST /api/v1/orchestrator/executions/{id}/cancel -> 202, or 409 execution_not_active
+GET  /api/v1/orchestrator/stats                  -> aggregates over the latest 500 executions
+GET  /api/v1/orchestrator/executions/{id}/files[/content|/download]?path=...
+GET  /api/v1/models/providers                    -> provider capabilities and status (no secrets)
+GET  /api/v1/system/settings                     -> effective configuration (no secret values)
+```
+
+The synchronous `POST /plan` and `POST /execute` are unchanged.
+
+- **Status values:** `planning`, `pending`, `running`, `completed`, `completed_with_errors`, `failed`, `cancelled`, `interrupted`. `progress` is the percentage of tasks in a final state.
+- **Background runs** are asyncio tasks inside the API process, with no extra infrastructure.
+- **Approved plans:** the draft stays on the server, so the executed plan and its planning usage can't be edited by the client.
+- **Cancellation:** `cancel` and the execution timeout stop running agent calls. Unfinished tasks become `cancelled`, finished tasks keep their output, and the report records the stop reason.
+- **Persistence:** every state change is written to SQLite (`storage/aoc.db`, stdlib `sqlite3`), with an in-memory cache for live executions, so history, outputs, tool calls and reports survive restarts.
+- **Restarts:** executions that were active when the API stopped are marked `interrupted` on the next start. They are not resumed. A graceful shutdown marks them immediately.
+- **Reload safety:** uvicorn's reload watcher excludes `workspace/` and `storage/`, so files written by agents never restart the API.
+- **Loop limits:** planning makes at most 2 model calls (one repair), each task has a bounded number of tool calls, and timeouts apply per task and per execution.
 
 ## Model Gateway
 
@@ -42,10 +170,10 @@ providers/{mock,anthropic,openai,ollama}.py   each translates GenerateRequest �
 | --- | --- | --- |
 | `mock` | Working. Echoes the last user message, counts tokens by words. No network, no cost. | none |
 | `anthropic` | **Working.** Real calls to the Claude Messages API. See [Anthropic (Claude)](#anthropic-claude). | `ANTHROPIC_API_KEY` |
-| `openai` | Scaffold: builds the Chat Completions payload, no calls yet. | `OPENAI_API_KEY` |
-| `ollama` | Scaffold: builds the `/api/chat` payload, no calls yet. | `OLLAMA_BASE_URL` (default `http://localhost:11434`) |
+| `openai` | **Working.** Chat Completions: text, JSON mode (`json_object`), function tools (one call at a time). Tested with mocked HTTP only. | `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` |
+| `ollama` | **Working.** `/api/chat` with `format: json`; text only (no tools). Lists installed models via `/api/tags`. Tested with mocked HTTP only. | `OLLAMA_BASE_URL` |
 
-The OpenAI and Ollama scaffolds return **503** when their key is missing and **501** otherwise, until their HTTP calls are implemented.
+Missing keys return **503** `provider_not_configured`; an unreachable server returns **503** `provider_unavailable`. `mock` is a demo/testing provider: its answers are fixed and it never calls tools.
 
 ### Adding a provider
 
@@ -182,7 +310,8 @@ Nothing changes for `mock`. It needs no key and costs nothing, and the tests use
 - **`temperature` is not sent.** API version `2026-10-21` rejects `temperature`, `top_p` and `top_k` with a 400 on every model, and Claude 4.7 and later reject them on any version. The field stays in the gateway contract for other providers. Anthropic responses list it under `metadata.ignored_parameters`.
 - **`max_tokens`** is passed through. Current Claude models think before answering, and thinking tokens count toward `max_tokens`. That's why the orchestrator's default is 16000. Only the tokens actually generated are billed.
 - **`response_format: "json"`** adds nothing to the request. JSON output comes from the prompt, and the orchestrator parses and validates it as it does for every provider.
-- **Response:** the text blocks are concatenated, and thinking and other blocks are skipped. `stop_reason` maps to `finish_reason` (`end_turn` becomes `stop`, `max_tokens` becomes `length`). `usage.input_tokens` includes cached tokens, with the breakdown in `metadata`. `metadata` also carries the message `id` and the `request_id`.
+- **Tools** (native tool use): each `ToolDefinition` becomes an Anthropic tool (`name`, `description`, `input_schema`), sent with `tool_choice: {"type": "auto", "disable_parallel_tool_use": true}` so Claude requests at most one call per turn. `tool_use` blocks become normalized `tool_calls` (`id`, `name`, `arguments`). On the next turn, Claude's previous content is replayed verbatim, including thinking blocks and their signatures. Tool results go back as a `user` turn of `tool_result` blocks, with `is_error: true` on failures. Claude never executes anything: the application validates and runs every call itself. A malformed `tool_use` block (missing id or name, non-object input), a tool call when no tools were offered, or a tool call cut off by `max_tokens` becomes `provider_invalid_response` and is never executed.
+- **Response:** the text blocks are concatenated, and thinking and other blocks are skipped. `stop_reason` maps to `finish_reason` (`end_turn` becomes `stop`, `max_tokens` becomes `length`, `tool_use` becomes `tool_calls`). `usage.input_tokens` includes cached tokens, with the breakdown in `metadata`. `metadata` also carries the message `id` and the `request_id`.
 - **Refusals:** a safety refusal (`stop_reason: "refusal"`) becomes `provider_refusal` (502). For `claude-opus-5-5`, `claude-opus-5`, `claude-sonnet-5-5` and `claude-fable-5-1`, the provider opts into Anthropic's server-side fallback (`fallbacks: "default"`), so a declined request is re-run on a recommended fallback model within the same call. When that happens, `metadata.fallback_used` is `true` and `model` names the model that answered.
 - **Error mapping** (no automatic retries):
 
@@ -202,12 +331,12 @@ Nothing changes for `mock`. It needs no key and costs nothing, and the tests use
 
 - No retries or backoff yet. A 429 or 529 goes straight back to the caller.
 - No streaming. Each request waits for the full response, so long outputs at a high `max_tokens` can take minutes. Raise `ANTHROPIC_TIMEOUT_SECONDS` if needed.
-- No tools, images, prompt caching or effort control yet. The gateway contract carries plain text messages only.
+- No images, prompt caching or effort control yet. Tool use is supported for application-defined tools only (no server tools such as web search or code execution).
 - A new HTTP connection is opened for each request.
 
 ## Orchestrator
 
-`core/orchestrator/` turns a user's objective into a validated execution plan: an ordered set of tasks, each assigned to a specialist agent type. It only plans. **Nothing is executed yet.**
+`core/orchestrator/` turns a user's objective into a validated execution plan: an ordered set of tasks, each assigned to a specialist agent type. `/plan` returns that plan. `/execute` also runs it through the agents; see [Agents and execution](#agents-and-execution).
 
 ### How planning works
 
@@ -341,22 +470,277 @@ A repair is a second paid model call. The cost shows up in `usage`.
 
 ### Current limitations
 
-- Planning only: no task execution, agents, scheduling, or persistence. Plans aren't stored.
+- `/plan` doesn't store plans. Use `/execute` to plan and run in one call.
 - Only one repair attempt per request. If the first output was cut off at `max_tokens`, the repair runs with the same budget and may be cut off again. Raise `max_tokens` for very large objectives.
 - Gateway errors (rate limits, timeouts, overloads) aren't retried. That belongs in a future central retry policy.
 - The mock provider returns the same example plan for every objective. It exercises the pipeline, not planning quality.
-- Only `mock` and `anthropic` can produce plans. OpenAI and Ollama are still scaffolds.
-- Task status has a single state, `pending`.
+- Plans can come from `mock`, `anthropic`, `openai` or `ollama`; only `mock` needs no configuration.
+- Plans always start every task as `pending`. The other states only appear during execution.
+
+## Agents and execution
+
+`/execute` runs the whole flow: **objective → plan (with self-repair) → agents run the tasks in dependency order → consolidated report.**
+
+### Agents
+
+`core/agents/` has one shared implementation, `BaseAgent` in `base.py`, and five specialists in `specialists.py`. The specialists differ only in their role instructions.
+
+| `agent_type` | Agent | Produces |
+| --- | --- | --- |
+| `researcher` | `ResearcherAgent` | Facts, requirements, constraints and options. It separates known facts from assumptions and can't browse the web. |
+| `analyst` | `AnalystAgent` | Design and analysis: decisions, trade-offs, data models, interfaces. |
+| `developer` | `DeveloperAgent` | Code and configuration. With a tool-capable provider it saves files in the execution workspace through `write_file`; otherwise it returns them as fenced text. Nothing is ever run. |
+| `qa` | `QAAgent` | Test strategy, concrete test cases and defects found by reading the work. Tests are never run. |
+| `reviewer` | `ReviewerAgent` | A review against the objective, with a verdict and prioritized follow-ups. |
+
+For each task, the engine looks up the agent by the task's `agent_type` (`default_agents()`). The agent then:
+1. builds a system prompt from its role, the shared boundary rules and a JSON example;
+2. builds a user prompt with the objective, the task and the results of its **direct** dependencies;
+3. calls the existing **Model Gateway** with the execution's provider and model in JSON mode, offering the tools its agent type is allowed (see [Agent tools](#agent-tools));
+4. returns a normalized `AgentResult`: `status`, `summary`, `output`, `usage`, `model`.
+
+**Security boundaries:**
+- Agents have no shell, no general filesystem, network or environment access, and never see API keys. The only way an agent can affect anything is an allowlisted tool, run by the application.
+- The system prompt forbids claiming that anything was executed, tested, deployed or modified unless a tool result confirms it.
+- Dependency outputs are passed as delimited reference data, with escaped tags, and are capped at 6,000 characters per dependency. Each task sees only its direct dependencies, not every earlier output.
+
+## Agent tools
+
+Agents can act only through tools that are **registered** in `core/tools/` and **allowlisted** for their agent type. The model only *requests* a call; the application validates it, runs it, records it, and sends the real result back.
+
+### Architecture
+
+| Piece | File | Role |
+| --- | --- | --- |
+| `Tool` | `core/tools/base.py` | A unique `name`, a `description`, a typed `input_model` (pydantic, unknown fields rejected), a `permission` scope, `run()`, and `redact()` for what gets recorded |
+| `ToolRegistry` | `core/tools/registry.py` | The only tools that can ever run. Duplicate names are rejected. `default_tool_registry()` holds `write_file`. |
+| `AGENT_TOOL_ALLOWLIST` | `core/tools/registry.py` | Fixed mapping from agent type to tool names. Agents can't request more at runtime. |
+| `ToolSession` | `core/tools/registry.py` | One per task: the allowed tools, bound to the execution's workspace. Checks every call (registered? allowed? valid arguments?), runs it, and appends a `ToolInvocation` audit record. |
+| `Workspace`, `WriteFileTool` | `core/tools/workspace.py` | The per-execution sandbox and the first tool |
+
+Tools never receive environment variables, credentials or the gateway: their only context is the execution id, the task id, the agent type and the workspace. They don't depend on any LLM provider; the gateway carries provider-neutral `ToolDefinition`, `ToolCall` and `ToolResult` objects, and each provider translates them.
+
+### Available tools
+
+| Tool | Permission | What it does |
+| --- | --- | --- |
+| `write_file` | `workspace:write` | Create or overwrite one UTF-8 text file in the execution workspace, creating parent directories. Arguments: `path` (relative), `content`. Result: `operation` (`created` or `overwritten`), `path`, `bytes_written`, `sha256`. |
+| `read_file` | `workspace:read` | Read one UTF-8 file (up to 100,000 characters returned). The history records only the size, not the content. |
+| `list_files` | `workspace:read` | List the workspace's files with sizes. |
+| `search_files` | `workspace:read` | Literal text search across the workspace (up to 50 matches, lines trimmed to 300 characters). |
+| `run_tests` | `sandbox:run_tests` | Run `python -m pytest` (optionally on one relative path) in the runner sandbox. Returns the outcome (`passed`, `failed`, `no_tests`, `timeout`, `error`), the exit code, a summary and the last 8,000 characters of output. Registered only when `RUNNER_URL` is set. |
+
+There is no tool to delete files, use a shell, run arbitrary commands, or browse. `write_file` and `run_tests` count as **actions**: the final report lists them separately as "confirmed by tool results". Read-only calls and calls that did not take effect are listed apart from them.
+
+### Test runner sandbox (`apps/runner`)
+
+`run_tests` never runs agent code inside the API container, because that container holds the API keys. Instead it asks the `runner` service, which applies these limits:
+
+- **Network and secrets:** it is only on an `internal` Docker network (no internet), and its environment has no secrets.
+- **Filesystem:** read-only root filesystem, read-only `workspace/` mount, and a `tmpfs` for `/tmp`.
+- **Privileges:** non-root user, all capabilities dropped, `no-new-privileges`, a pids limit, and memory and CPU limits.
+- **Per run:**
+  - Copies the execution's workspace (regular files only, no symlinks) into a fresh temp directory.
+  - Runs the one fixed command with an empty environment.
+  - Applies rlimits on CPU, memory, file size, open files and processes.
+  - Enforces a wall-clock timeout that kills the whole process group.
+  - Runs at most 2 jobs at a time.
+
+Tests can't modify the real workspace. Runner tests: `docker compose exec runner python -m pytest -q -p no:cacheprovider /app/test_runner.py`.
+
+### Permission matrix
+
+| Agent | `write_file` | `read_file` / `list_files` / `search_files` | `run_tests` |
+| --- | --- | --- | --- |
+| Researcher | – | – | – |
+| Analyst | – | – | – |
+| Developer | **anywhere in the workspace** | yes | – |
+| QA | **only under `tests/`** | yes | **yes** |
+| Reviewer | – | yes | – |
+
+Write scopes (`AGENT_WRITE_SCOPE`) are checked by the tool on every call: a QA write outside `tests/` fails with `path_not_permitted`.
+
+Enforced by the application, not by the prompt. Agents without tools get no tool definitions, and if the model asks for a tool anyway, the task fails with `invalid_agent_response`. A tool that is registered but not allowlisted is rejected with `tool_not_permitted`.
+
+### Workspace isolation
+
+Each execution writes only under `workspace/<execution_id>/`. In Docker that's `/app/workspace/<execution_id>/`, which is `./workspace/` on the host. The directory is created on the first write. The `workspace/` contents are git-ignored.
+
+- Paths must be relative, `/`-separated and non-empty. Absolute paths, `~`, `..`, `.` and empty components, backslashes, colons, control and wildcard characters are rejected. Paths are limited to 255 characters and 10 levels.
+- Before writing, the target is resolved and must still be inside the execution directory. No existing path component may be a symlink, and the file is opened with `O_NOFOLLOW`, so symlinks can't redirect a write outside.
+- Limits: **1 MB per file** and **50 files per execution**. Overwriting an existing file doesn't count as a new file.
+- Results and errors name only the relative path, never a host path. Recorded arguments keep the path and a size + SHA-256 fingerprint of the content, not the content itself.
+
+### Tool execution lifecycle
+
+1. The engine creates a `ToolSession` for a task if its agent type has allowlisted tools **and** the provider supports tool calling. Otherwise the agent runs text-only, and `tools_note` on the task says why.
+2. The agent sends the task plus the tool definitions. The system prompt names the tools and the rules.
+3. If the model answers with tool calls, each one is run **sequentially**:
+   - unknown tool: `rejected` (`unknown_tool`);
+   - not allowlisted: `rejected` (`tool_not_permitted`);
+   - invalid arguments: `rejected` (`invalid_arguments`), before running;
+   - the tool refuses or fails: `failed`, with the tool's code (for example `path_traversal`, `file_too_large`, `too_many_files`);
+   - otherwise: `succeeded`, with result metadata.
+4. Every result, success or failure, goes back to the model as a tool result (`is_error` on failures). Failures are never reported as success.
+5. The loop continues until the model replies without tool calls. Its final JSON answer is parsed as before.
+6. **Limits:** at most **5 tool calls per task**. A turn that would exceed the limit isn't run, and the task fails with `tool_call_limit_exceeded`. The task timeout covers the whole loop.
+
+### Execution records
+
+Each task now also has:
+- `tools_available`: the tools offered to the agent;
+- `tools_note`: why allowlisted tools weren't offered, if they weren't;
+- `tool_calls`: one record per requested call, with `id`, `tool`, `permission`, `arguments` (redacted), `status` (`succeeded`, `failed` or `rejected`), `result`, `error {code, message}`, `started_at`, `finished_at` and `duration_ms`.
+
+`tool_calls` is updated live, and the records are kept even when the task later fails or times out. Task `usage` sums every model turn, including turns before a failure.
+
+The `report` has a section **"Actions performed by tools (confirmed by tool results)"**, built only from `succeeded` records, then **"Tool calls that did NOT take effect"**. It ends by saying that everything else is model-generated text: suggestions, not executed actions. A model saying "I created X" without a successful tool record does not appear as an action.
+
+Example: the developer task from a controlled run with a scripted tool-calling model:
+
+```
+Actions performed by tools (confirmed by tool results):
+- t2 (developer) write_file: created app/main.py (124 bytes)
+- t2 (developer) write_file: created README.md (38 bytes)
+
+Tool calls that did NOT take effect:
+- t2 (developer) write_file: failed (path_traversal)
+```
+
+### Providers
+
+| Provider | Tool calling |
+| --- | --- |
+| `anthropic` | Native tool use (see [How requests are mapped](#how-requests-are-mapped)) |
+| `mock`, `openai`, `ollama` | Not supported. A request carrying tools or tool messages returns `provider_capability_unsupported` (400); tools are never silently dropped. During execution the engine doesn't offer tools to these providers, so the developer runs text-only and `tools_note` says so. |
+
+To use tools for real, set `ANTHROPIC_API_KEY` (see [Setup](#setup)) and run `/execute` with `"provider": "anthropic"` and a Claude model. Each tool turn is another paid model call.
+
+### Execution lifecycle
+
+1. **Plan.** The existing orchestrator plans, including self-repair. Planning errors return the same errors as `/plan`, and no execution is recorded.
+2. **Register.** An `Execution` with a new `execution_id` goes into the in-memory registry.
+3. **Schedule.** A task starts only when **all** of its dependencies have `completed`. Ready tasks start in plan order, up to `max_concurrency` at once, using asyncio. Each task is started exactly once, and an execution can't be run twice (`execution_already_started`, 409).
+4. **Run.** The agent makes one gateway call per task, plus one per tool turn. Each task records `started_at`, `finished_at`, `duration_ms`, `usage`, `summary`, `output`, `error` and its tool calls.
+5. **Propagate failures.** When a task fails, every task that depends on it, directly or transitively, becomes `skipped` without making a model call. Independent branches keep running.
+6. **Finish.** The execution `status` is:
+   - `completed` if every task completed;
+   - `completed_with_errors` if some completed and some failed or were skipped;
+   - `failed` if none completed.
+
+   `usage` is the total of planning plus all agent calls. `report` is a deterministic consolidated summary with no extra model call: one line per task, then the full output of each completed task that nothing else depends on (usually the reviewer).
+
+Task states are `pending`, `running`, `completed`, `failed` and `skipped`.
+
+### Failure behavior
+
+A failure is never turned into a success. A failed task carries `error: {code, message}`:
+
+| `error.code` | Cause |
+| --- | --- |
+| `provider_*` (for example `provider_timeout`, `provider_rate_limited`, `provider_not_configured`) | Model Gateway error during the agent call, normalized as everywhere else |
+| `invalid_agent_response` | The model's answer wasn't a JSON object with a valid `status`, `summary` and `output` |
+| `agent_reported_failure` | The agent answered `"status": "failed"`. Its explanation is kept in `output`. |
+| `task_timeout` | The task exceeded `ORCHESTRATOR_TASK_TIMEOUT_SECONDS` (default 300) |
+| `tool_call_limit_exceeded` | The model requested more than 5 tool calls. Calls already run stay recorded. |
+| `agent_not_available` | No agent is registered for that `agent_type` |
+| `internal_error` | Unexpected exception. It's logged server-side and its details aren't exposed. |
+| `dependency_failed` | Set on `skipped` tasks. The message names the dependency that failed or was skipped. |
+
+`/execute` returns **200 whenever execution ran**, even if tasks failed: check `status` and `counts`. Agent calls aren't repaired or retried in this version.
+
+### Concurrency
+
+| Setting | Default | Range |
+| --- | --- | --- |
+| `max_concurrency` in the request body | `ORCHESTRATOR_MAX_CONCURRENCY` | 1-10 |
+| `ORCHESTRATOR_MAX_CONCURRENCY` (env) | 3 | 1-10; invalid values fall back to 3 |
+| `ORCHESTRATOR_TASK_TIMEOUT_SECONDS` (env) | 300 | 1-3600 |
+
+Set the environment variables in `./.env` and run `docker compose up -d api`. Higher concurrency means more simultaneous model calls, which uses up provider rate limits faster.
+
+### API
+
+`POST /api/v1/orchestrator/execute` takes the `/plan` body plus an optional `max_concurrency`. It runs **synchronously** and returns the final execution:
+
+```sh
+curl -X POST http://localhost:8000/api/v1/orchestrator/execute \
+  -H 'Content-Type: application/json' \
+  -d '{
+        "objective": "Design and implement a simple task management REST API",
+        "provider": "mock",
+        "model": "mock-model"
+      }'
+```
+
+Real response with `mock` (3 of the 5 tasks omitted; `mock` returns each agent's example output):
+
+```json
+{
+  "execution_id": "9c9a9c2d74c844afbdcb7617b51eed57",
+  "status": "completed",
+  "objective": "Design and implement a simple task management REST API",
+  "summary": "Clarify requirements, design and build the solution, then test and review it.",
+  "provider": "mock",
+  "model": "mock-model",
+  "max_concurrency": 3,
+  "created_at": "2026-11-21T03:07:04.390378Z",
+  "started_at": "2026-11-21T03:07:04.390422Z",
+  "finished_at": "2026-11-21T03:07:04.412463Z",
+  "duration_ms": 22.04,
+  "planning": {"attempts": 1, "repair_attempted": false, "repair_succeeded": null,
+               "usage": {"input_tokens": 275, "output_tokens": 135}},
+  "tasks": [
+    {"id": "t1", "title": "Gather requirements", "description": "Research the domain and list functional and non-functional requirements.",
+     "agent_type": "researcher", "dependencies": [], "status": "completed",
+     "started_at": "2026-11-21T03:07:04.390453Z", "finished_at": "2026-11-21T03:07:04.411552Z", "duration_ms": 21.1,
+     "summary": "Researcher result for the assigned task.", "output": "Example researcher output: the full result goes here.",
+     "error": null, "usage": {"input_tokens": 298, "output_tokens": 20}, "model": "mock-model",
+     "tools_available": [], "tools_note": null, "tool_calls": []},
+    {"id": "t5", "title": "Final review", "agent_type": "reviewer", "dependencies": ["t3", "t4"], "status": "completed", "...": "..."}
+  ],
+  "counts": {"total": 5, "pending": 0, "running": 0, "completed": 5, "failed": 0, "skipped": 0},
+  "usage": {"input_tokens": 1920, "output_tokens": 235},
+  "report": "Objective: Design and implement a simple task management REST API\nStatus: completed. 5 of 5 tasks completed, 0 failed, 0 skipped.\n..."
+}
+```
+
+With a failure, the response has `"status": "completed_with_errors"`, the failed task has, for example, `"error": {"code": "provider_timeout", "message": "..."}`, and its dependents are `"skipped"` with `"error": {"code": "dependency_failed", "message": "Skipped: dependency 't2' failed."}`.
+
+`GET /api/v1/orchestrator/executions/{execution_id}` returns the same object, live while it runs: task states, `counts` and `usage` update as tasks finish. An unknown id returns 404 `execution_not_found`.
+
+`GET /api/v1/orchestrator/executions/{execution_id}/files` lists the files agents wrote in that execution's workspace. It returns relative paths and safe metadata only, never contents or host paths:
+
+```json
+{"execution_id": "03274186474144fe8b65347070b86005",
+ "files": [{"path": "README.md", "size_bytes": 38, "modified_at": "2026-11-21T03:33:44.005356Z"},
+           {"path": "app/main.py", "size_bytes": 124, "modified_at": "2026-11-21T03:33:43.950611Z"}],
+ "total_files": 2, "total_bytes": 162}
+```
+
+The id must be 32 hex characters, or the response is 404 before the filesystem is touched. An execution that wrote nothing returns an empty list. Files are on disk, so they stay listable after an API restart, even though the execution record itself is gone.
+
+To plan with Claude, send `"provider": "anthropic"` and a Claude model. Each task is one more paid model call on top of planning.
+
+### Current limitations
+
+- **Not tested against live APIs here.** No Anthropic or OpenAI key was available when this was built, so those providers and their tool loops are tested with mocked HTTP only. The end-to-end UI and API workflow was verified with `mock`, which writes no files. To see real file generation, add a key.
+- **Tools need Anthropic or OpenAI.** With `mock` and `ollama` every agent is text-only.
+- **Single API process.** Background executions run inside the API process, so they are not resumed after a restart (they are marked `interrupted`), and the API can't be scaled to several replicas as-is.
+- **Plan drafts** live in memory for 1 hour; a restart discards unapproved drafts.
+- **`run_tests` is Python/pytest only**, with only the runner image's packages (pytest and the standard library). No dependency installation.
+- Workspaces are never cleaned up automatically, and their limits are per execution, not global.
+- One gateway call per task, with no repair or retry for agent answers. Rate limits or overloads fail the task.
+- With `mock`, every agent returns its fixed example output, which is useful for exercising the pipeline only.
 
 ## Tests
 
-Tests live in `apps/api/tests/`. Test-only dependencies are in `apps/api/requirements-dev.txt`, so the runtime container doesn't install them.
+Tests live in `apps/api/tests/`. The API image installs `requirements-dev.txt`, so pytest is available in the container. Tests never touch `storage/aoc.db` (they use a temp database) and never call real provider APIs.
 
 ```sh
-# inside the running API container
-docker compose exec api pip install -r requirements-dev.txt   # once per container
-docker compose exec api python -m pytest                      # all tests
+docker compose exec api python -m pytest                      # all API tests
 docker compose exec api python -m pytest tests/test_api.py -k unknown   # a subset
+docker compose exec runner python -m pytest -q -p no:cacheprovider /app/test_runner.py   # sandbox
 ```
 
 Outside Docker, run from `apps/api` with the repo root on the path: `PYTHONPATH=../.. python -m pytest`.

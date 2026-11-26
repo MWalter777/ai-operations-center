@@ -1,0 +1,12 @@
+# Never send secrets, runtime data or dependencies to the Docker daemon.
+.env
+.git
+**/node_modules
+**/.pnpm-store
+**/__pycache__
+**/.pytest_cache
+workspace
+storage
+apps/api/workspace
+apps/api/storage
+apps/web/dist
