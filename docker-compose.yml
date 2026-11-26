@@ -82,7 +82,8 @@ services:
     restart: unless-stopped
 
   # Local models. Only the API can reach it (no published port, no auth needed).
-  # Pull models with: docker compose exec ollama ollama pull <model>
+  # Models in OLLAMA_MODELS are downloaded automatically by `ollama-pull` below;
+  # add more any time with: docker compose exec ollama ollama pull <model>
   # GPU: add docker-compose.gpu.yml (see README); CPU-only otherwise.
   ollama:
     image: ollama/ollama:0.40.18
@@ -99,6 +100,25 @@ services:
       start_period: 10s
       retries: 6
     restart: unless-stopped
+
+  # One-shot: downloads the models in OLLAMA_MODELS into the ollama_models volume,
+  # then exits. Models already present are only checked, so later starts are quick.
+  # The app does not wait for it: a model appears in the pickers once its download ends.
+  # Follow progress with: docker compose logs -f ollama-pull
+  ollama-pull:
+    image: ollama/ollama:0.40.18
+    container_name: aoc-ollama-pull
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - 'for m in $$OLLAMA_MODELS; do echo "== pulling $$m"; ollama pull "$$m" || exit 1; done; echo "== models ready"; ollama list'
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      # Space-separated. dolphin3 is a community fine-tune of Llama 3.1 8B with few refusals.
+      OLLAMA_MODELS: ${OLLAMA_MODELS:-llama3.2:3b dolphin3}
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: 'no'
 
   web:
     build: ./apps/web

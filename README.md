@@ -2,14 +2,120 @@
 
 Modular multi-agent platform. FastAPI backend (`apps/api`), React + TypeScript + Vite frontend (`apps/web`), shared Python modules (`core/`), all run with Docker Compose.
 
-## Quick start
+## Quick start (step by step)
 
-Only Docker is required; nothing runs on the host.
+Everything runs in Docker containers. On the host you only install **Git** and **Docker**. Python, Node, pnpm, the database and Ollama all come inside the containers, at the versions listed below.
+
+> Setting up on another computer with an AI coding assistant? Paste the contents of [`prompt.md`](prompt.md) into it. It follows these same steps and checks each one.
+
+### 1. What you need
+
+| Requirement | Version | Notes |
+| --- | --- | --- |
+| Git | 2.40 or newer (tested 2.49.0) | To get the code. |
+| Docker Desktop (Windows, macOS) or Docker Engine + Compose plugin (Linux) | Docker Engine 25+ and Compose v2.20+ (tested Docker 29.0.1, Compose v2.40.3) | On Windows, Docker Desktop must use the **WSL 2** backend (the default). |
+| Disk space | about 15 GB free | Images about 3 GB, `llama3.2:3b` 2 GB, `dolphin3` 4.9 GB. |
+| Memory (RAM) | 16 GB recommended, 8 GB minimum | `dolphin3` (8B) needs about 6 GB for itself; with 8 GB use only `llama3.2:3b` (step 3). |
+| NVIDIA GPU (optional) | Recent driver (tested 566.07 on Windows); Linux also needs the NVIDIA Container Toolkit | Much faster local models. Without a GPU, Ollama runs on the CPU. |
+
+Installed automatically inside the containers (you don't install these):
+
+| Component | Version |
+| --- | --- |
+| Python (API, test runner) | 3.12 (`python:3.12-slim`; tested 3.12.16) |
+| FastAPI / Uvicorn / Pydantic / pydantic-settings / httpx | 0.165.0 / 0.54.0 / 2.14.4 / 2.16.3 / 0.28.1 (pinned in `apps/api/requirements.txt`) |
+| pytest / pytest-asyncio | 9.2.0 / 1.5.0 (`apps/api/requirements-dev.txt`) |
+| Node.js (web) | 22 (`node:22-bookworm-slim`; tested 22.23.5) |
+| pnpm | 12.21.0 (pinned in `apps/web/Dockerfile`) |
+| React / TypeScript / Vite | 19.3 / 6.0 / 8.3 (exact versions locked in `apps/web/pnpm-lock.yaml`) |
+| Ollama | 0.40.18 (`ollama/ollama:0.40.18`) |
+| Local models | `llama3.2:3b` and `dolphin3`, downloaded on first start |
+
+### 2. Install Git and Docker
+
+**Windows 10/11** (PowerShell):
+
+```powershell
+winget install --id Git.Git -e
+winget install --id Docker.DockerDesktop -e
+```
+
+Restart the computer, open **Docker Desktop**, accept its terms and wait until it says *Engine running*. If it asks to install or update WSL, let it, or run `wsl --install` in an administrator PowerShell and restart.
+
+**macOS** (with [Homebrew](https://brew.sh)):
 
 ```sh
-cp .env.example .env          # optional: add ANTHROPIC_API_KEY / OPENAI_API_KEY
-docker compose up --build     # first run builds three images
+brew install git
+brew install --cask docker
+open -a Docker        # wait until Docker Desktop shows "Engine running"
 ```
+
+**Linux** (Ubuntu/Debian):
+
+```sh
+sudo apt-get update && sudo apt-get install -y git curl
+curl -fsSL https://get.docker.com | sh          # Docker Engine + Compose plugin
+sudo usermod -aG docker "$USER"                 # then log out and back in
+```
+
+For an NVIDIA GPU on Linux, also install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) and run `sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker`.
+
+**Check** (any OS):
+
+```sh
+git --version              # 2.40 or newer
+docker --version           # 25 or newer
+docker compose version     # v2.20 or newer
+docker run --rm hello-world
+nvidia-smi                 # only if you have an NVIDIA GPU: should list it
+```
+
+### 3. Get the code and configure it
+
+```sh
+git clone <repository-url> ai-operations-center
+cd ai-operations-center
+```
+
+(Or copy the project folder to the computer and `cd` into it.)
+
+Create your local settings file from the template. It is git-ignored, so keys never get committed:
+
+```sh
+cp .env.example .env                  # Windows PowerShell: Copy-Item .env.example .env
+```
+
+Then edit `.env` in any text editor. Everything is optional:
+
+- **API keys**, for agents that write files and run tests: `ANTHROPIC_API_KEY=` and/or `OPENAI_API_KEY=`. Without keys you can still use the local Ollama models and the **Mock (demo)** provider.
+- **NVIDIA GPU**: uncomment these two lines. Leave them commented on a computer without an NVIDIA GPU, or Ollama won't start.
+
+  ```sh
+  COMPOSE_PATH_SEPARATOR=:
+  COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
+  ```
+
+- **Which local models to download**: `OLLAMA_MODELS=llama3.2:3b dolphin3` is the default. With little RAM or disk, use `OLLAMA_MODELS=llama3.2:3b`.
+
+### 4. Start it
+
+```sh
+docker compose up --build -d
+```
+
+The first run takes a few minutes: it builds the images and installs dependencies. Later starts take seconds. Then check the services:
+
+```sh
+docker compose ps
+```
+
+`api`, `runner`, `ollama` and `web` should show `healthy`. `ollama-pull` downloads the models and then exits; that's expected. Follow the download, which takes several minutes the first time:
+
+```sh
+docker compose logs -f ollama-pull    # ends with "== models ready"; Ctrl+C stops following
+```
+
+### 5. Open the app
 
 | What | URL |
 | --- | --- |
@@ -17,11 +123,40 @@ docker compose up --build     # first run builds three images
 | API | http://localhost:8000 |
 | API docs (Swagger) | http://localhost:8000/docs |
 
-**Local models with Ollama:** Compose also runs Ollama 0.40.18 (`ollama` service, models stored in the `ollama_models` volume). It is reachable only from the API, with no published port. `llama3.2:3b` is installed; pull others with `docker compose exec ollama ollama pull <model>`. They then appear in the model list on **New execution**. Ollama is text only: agents can't write files or run tests with it.
+Try it:
 
-To use an NVIDIA GPU, add `docker-compose.gpu.yml`. The local `.env` already sets `COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml` (with `COMPOSE_PATH_SEPARATOR=:`); on a machine without a GPU, remove those two lines. To use an Ollama installed on the host instead, set `OLLAMA_BASE_URL=http://host.docker.internal:11434`.
+1. **Chat**: choose **Ollama (local)** and `llama3.2:3b` or `dolphin3`, then send a message. The reply streams in.
+2. **+ New project**: describe an objective, **Generate plan**, review it, **Approve & run**, and watch it live.
 
-Without any key, pick the **Mock (demo)** provider. It exercises the whole workflow (plan, review, approve, run, history) with canned answers. It does not reason, call tools or write files. Real work needs `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` (both support tools) or a local Ollama (text only).
+`dolphin3` is a community fine-tune of Llama 3.1 8B trained to refuse very little, for chat or writing where the stock models are too cautious. Its output is unfiltered, so judge it accordingly. Ollama models are text only: agents can't write files or run tests with them. That needs an Anthropic or OpenAI key.
+
+### 6. Verify (optional)
+
+```sh
+curl http://localhost:8000/health
+docker compose exec api python -m pytest -q          # backend test suite
+docker compose exec web sh -c "pnpm lint && pnpm build && rm -rf dist"
+```
+
+### Everyday commands
+
+| Task | Command |
+| --- | --- |
+| Start / stop | `docker compose up -d` / `docker compose down` |
+| Logs | `docker compose logs -f api` (or `web`, `ollama`, `ollama-pull`) |
+| After `git pull` or editing `.env` | `docker compose up --build -d` |
+| Add another local model | `docker compose exec ollama ollama pull <model>`, or add it to `OLLAMA_MODELS` |
+| List local models | `docker compose exec ollama ollama list` |
+| Delete all history and agent files | `docker compose down`, then delete the `storage/` and `workspace/` folders |
+| Also delete downloaded models | `docker compose down -v` (removes the `ollama_models` volume) |
+
+### Troubleshooting
+
+- **`could not select device driver "nvidia"`**: the GPU lines are enabled in `.env` on a computer without a working NVIDIA setup. Comment them out and run `docker compose up -d`.
+- **Port already in use (5173 or 8000)**: another program uses it. Stop it, or change the left side of the port mapping in `docker-compose.yml` (e.g. `'5174:5173'`).
+- **A model is missing from the pickers**: run `docker compose logs ollama-pull`. A failed download (e.g. network) is retried on the next `docker compose up -d`.
+- **Local replies are very slow**: an 8B model on CPU, or on a GPU with little memory (e.g. 4 GB), runs partly on the CPU. Use `llama3.2:3b` for speed.
+- **The API keeps restarting**: `docker compose logs api` shows the error. Changes to `.env` need `docker compose up -d api` (a plain `restart` doesn't reload it).
 
 ### Services
 
@@ -29,10 +164,11 @@ Without any key, pick the **Mock (demo)** provider. It exercises the whole workf
 | --- | --- | --- |
 | `api` (`aoc-api`) | `apps/api/Dockerfile` | FastAPI with hot reload. Holds the provider keys. Mounts `workspace/` and `storage/`. |
 | `runner` (`aoc-runner`) | `apps/runner/Dockerfile` | Sandbox that runs `pytest` for the `run_tests` tool. No internet, no secrets, read-only. |
-| `ollama` (`aoc-ollama`) | `ollama/ollama:0.40.18` | Local LLM server for the `ollama` provider. GPU through `docker-compose.gpu.yml`. |
+| `ollama` (`aoc-ollama`) | `ollama/ollama:0.40.18` | Local LLM server for the `ollama` provider. GPU through `docker-compose.gpu.yml`. Reachable only from the API (no published port). |
+| `ollama-pull` (`aoc-ollama-pull`) | `ollama/ollama:0.40.18` | One-shot: downloads the models in `OLLAMA_MODELS` (default `llama3.2:3b dolphin3`) on each `up`, then exits. Present models are only checked. |
 | `web` (`aoc-web`) | `apps/web/Dockerfile` | Vite dev server. Proxies `/api` and `/health` to `api`, so the browser only talks to one origin. |
 
-All three have health checks. `web` starts once `api` is healthy, and `api` starts once `runner` is healthy. `docker compose ps` shows their state.
+The four long-running services have health checks. `web` starts once `api` is healthy, and `api` starts once `runner` and `ollama` are healthy. The app does not wait for `ollama-pull`; a model appears in the pickers when its download finishes. `docker compose ps` shows their state.
 
 ### Configuration
 
@@ -42,6 +178,7 @@ Everything is set through backend environment variables in `./.env` (template: `
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | – | Enables `anthropic` (text, JSON, tools). |
 | `OPENAI_API_KEY` | – | Enables `openai` (text, JSON, tools). `OPENAI_BASE_URL` points it at any Chat Completions compatible server. |
+| `OLLAMA_MODELS` | `llama3.2:3b dolphin3` | Space-separated models downloaded automatically by `ollama-pull`. |
 | `OLLAMA_BASE_URL` | `http://ollama:11434` | The bundled Ollama service (text and JSON, no tools). `OLLAMA_KEEP_ALIVE` (30m) and `OLLAMA_NUM_PARALLEL` (2) tune it. |
 | `ORCHESTRATOR_MAX_CONCURRENCY` | 3 | Default tasks run at once (1–10, overridable per execution). |
 | `ORCHESTRATOR_TASK_TIMEOUT_SECONDS` | 300 | Per task, including its tool calls. |
