@@ -262,6 +262,12 @@ async def test_model_claims_without_tool_results_are_not_actions(tmp_path):
     assert by_id(execution)["d"].tool_calls == []
     assert "- None. No tool changed anything." in execution.report
     assert files(tmp_path, execution) == {}
+    assert "wrote no files" in by_id(execution)["d"].tools_note  # flagged in the UI
+
+
+async def test_task_that_wrote_a_file_is_not_flagged(tmp_path):
+    stub = ToolStub(scripts={"d": [[write("a.txt", "1")], final()]})
+    assert by_id(await run(stub, [task("d")], tmp_path))["d"].tools_note is None
 
 
 async def test_mock_provider_stays_text_only(tmp_path):
@@ -402,3 +408,47 @@ def test_api_files_survive_registry_loss(api, tmp_path):
         assert client.get(f"/api/v1/orchestrator/executions/{execution_id}/files").json()["total_files"] == 2
     finally:
         app.state.execution_registry = original
+
+
+async def test_repair_turn_after_tool_use_sends_no_tools(tmp_path):
+    from core.agents import default_agents
+    from core.agents.base import AgentContext, AgentTask, ModelSettings
+    from core.model_gateway import GenerateResponse, ModelGateway, ModelProvider, ProviderRegistry, ToolCall, Usage
+    from core.tools import ToolContext, ToolSession, Workspace, default_tool_registry
+
+    class Prose(ModelProvider):
+        name, supports_tools = "prose", True
+
+        def __init__(self):
+            self.requests = []
+
+        async def generate(self, request):
+            self.requests.append(request)
+            n = len(self.requests)
+            if n == 1:
+                return GenerateResponse(provider=self.name, model="m", content="", usage=Usage(),
+                                        tool_calls=[ToolCall(id="c1", name="write_file",
+                                                             arguments={"path": "index.html", "content": "<h1>x</h1>"})])
+            if n == 2:
+                return GenerateResponse(provider=self.name, model="m", content="I wrote the file.", usage=Usage())
+            return GenerateResponse(provider=self.name, model="m", usage=Usage(),
+                                    content='{"status": "completed", "summary": "Wrote index.html", "output": "index.html"}')
+
+    EID = "a" * 32
+    provider = Prose()
+    registry = ProviderRegistry()
+    registry.register(provider)
+    tools = default_tool_registry(None)
+    session = ToolSession(tools, tools.allowed_for("developer"), ToolContext(
+        execution_id=EID, task_id="t1", agent_type="developer", workspace=Workspace(tmp_path, EID), write_scope=""))
+    result = await default_agents()["developer"].run(
+        AgentTask(id="t1", title="Write page", description="d", agent_type="developer"),
+        AgentContext(objective="o", execution_id=EID, task_position=1, task_count=1),
+        ModelGateway(registry), ModelSettings(provider="prose", model="m"), tools=session, max_tool_calls=5)
+
+    assert result.summary == "Wrote index.html" and (tmp_path / EID / "index.html").exists()
+    repair = provider.requests[-1]
+    assert repair.tools == [] and repair.response_format.value == "json"
+    assert all(not m.tool_calls and not m.tool_results for m in repair.messages)
+    assert "write_file(path=index.html, content=<10 chars>)" in repair.messages[-1].content
+    assert "<h1>" not in repair.messages[-1].content

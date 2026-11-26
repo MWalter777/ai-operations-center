@@ -1873,3 +1873,7 @@ pre.report {
   margin: 0;
   font-size: 15px;
 }
+.tools-note {
+  color: var(--warn);
+  margin: 4px 0;
+}

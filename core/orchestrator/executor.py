@@ -269,7 +269,7 @@ class ExecutionEngine:
 
     # --- one task -------------------------------------------------------------
 
-    def _tool_session(self, execution: Execution, task: TaskRun) -> ToolSession | None:
+    async def _tool_session(self, execution: Execution, task: TaskRun) -> ToolSession | None:
         """Tools for this task: the agent type's allowlist, bound to the execution's
         workspace. None when the agent type has no tools."""
         agent_type = task.agent_type.value
@@ -280,10 +280,15 @@ class ExecutionEngine:
         if not allowed:
             return None
         names = [tool.name for tool in allowed]
-        if not self.gateway.supports_tools(execution.provider):
+        if not await self.gateway.tools_supported(execution.provider, execution.model):
+            which = (
+                f"model '{execution.model}' does not support tool calling (with Ollama, use a model "
+                "such as llama3.2 or dolphin3-abliterated)"
+                if self.gateway.supports_tools(execution.provider)
+                else f"provider '{execution.provider}' does not support tool calling"
+            )
             task.tools_note = (
-                f"Tools {names} were not offered: provider '{execution.provider}' does not support "
-                "tool calling. The agent ran text-only and performed no actions."
+                f"Tools {names} were not offered: {which}. The agent ran text-only and performed no actions."
             )
             return None
         task.tools_available = names
@@ -314,7 +319,7 @@ class ExecutionEngine:
                 ))
                 return
 
-            session = self._tool_session(execution, task)
+            session = await self._tool_session(execution, task)
             result = await asyncio.wait_for(
                 agent.run(
                     AgentTask(
@@ -339,6 +344,14 @@ class ExecutionEngine:
             )
             task.summary = result.summary
             task.output = result.output
+            if "write_file" in task.tools_available and not any(
+                c.tool == "write_file" and c.succeeded for c in task.tool_calls
+            ):
+                # Never let a summary like "Added the JavaScript" pass for a change that wasn't made.
+                task.tools_note = (
+                    "This task wrote no files: its result is text only (see the output). If the summary "
+                    "describes file changes, they were not made."
+                )
             if result.status == "completed":
                 self._finish(task, TaskStatus.COMPLETED)
             else:

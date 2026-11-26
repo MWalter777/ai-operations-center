@@ -87,7 +87,7 @@ cp .env.example .env                  # Windows PowerShell: Copy-Item .env.examp
 
 Then edit `.env` in any text editor. Everything is optional:
 
-- **API keys**, for agents that write files and run tests: `ANTHROPIC_API_KEY=` and/or `OPENAI_API_KEY=`. Without keys you can still use the local Ollama models and the **Mock (demo)** provider.
+- **API keys** (optional), for the strongest agents: `ANTHROPIC_API_KEY=` and/or `OPENAI_API_KEY=`. Without keys you can still use the local Ollama models (agents write files with tool-capable ones such as `dolphin3-abliterated`) and the **Mock (demo)** provider.
 - **NVIDIA GPU**: uncomment these two lines. Leave them commented on a computer without an NVIDIA GPU, or Ollama won't start.
 
   ```sh
@@ -128,7 +128,7 @@ Try it:
 1. **Chat**: choose **Ollama (local)** and a model, then send a message. The reply streams in. **Instructions** in the chat header sets a persona, tone or rules for that conversation.
 2. **+ New project**: describe an objective, **Generate plan**, review it, **Approve & run**, and watch it live.
 
-`dolphin3` is a community fine-tune of Llama 3.1 8B trained to refuse less. `huihui_ai/dolphin3-abliterated:8b` is the same model with its refusal behaviour removed from the weights ("abliterated"), so it handles mature or sensitive themes that the others decline. **Stheno v3.2** (Sao10K, Llama 3 8B, pulled from Hugging Face) is tuned for fiction and roleplay, including dark, horror and mature stories. Their output is unfiltered, so judge it accordingly. Ollama models are text only: agents can't write files or run tests with them. That needs an Anthropic or OpenAI key.
+`dolphin3` is a community fine-tune of Llama 3.1 8B trained to refuse less. `huihui_ai/dolphin3-abliterated:8b` is the same model with its refusal behaviour removed from the weights ("abliterated"), so it handles mature or sensitive themes that the others decline. **Stheno v3.2** (Sao10K, Llama 3 8B, pulled from Hugging Face) is tuned for fiction and roleplay, including dark, horror and mature stories. Their output is unfiltered, so judge it accordingly. Agents can write files and run tests with Ollama models that support tool calling: `llama3.2:3b` and `dolphin3-abliterated` do, `dolphin3` and Stheno don't (the composer warns). Expect much weaker results than with Claude or GPT: an 8B model builds a simple single-page app, while the 3B one often describes changes without making them, and such tasks are flagged.
 
 ### 6. Verify (optional)
 
@@ -137,6 +137,30 @@ curl http://localhost:8000/health
 docker compose exec api python -m pytest -q          # backend test suite
 docker compose exec web sh -c "pnpm lint && pnpm build && rm -rf dist"
 ```
+
+### Moving to another computer
+
+What GitHub carries, and what it doesn't:
+
+| Item | Where it lives | On the new computer |
+| --- | --- | --- |
+| Code, docs, settings template | the git repository | `git clone`, then steps 1–5 above |
+| Your settings and API keys | `.env` (git-ignored) | Copy `.env.example` to `.env` again and re-enter the keys. Enable the GPU lines only if that computer has an NVIDIA GPU. |
+| Local models | the `ollama_models` Docker volume | Downloaded again automatically on the first `docker compose up` (about 17 GB with the defaults) |
+| Chats, projects, runs, batch jobs | `storage/aoc.db` (git-ignored) | To keep them, copy `storage/aoc.db` to the same place on the new computer before starting |
+| Files agents wrote | `workspace/` (git-ignored) | Copy the `workspace/` folder too, together with `aoc.db` |
+
+To publish the repository the first time (from this folder, on the old computer):
+
+```sh
+# 1. Create an empty repository on github.com (no README, no .gitignore), e.g. ai-operations-center.
+#    Private is recommended.
+# 2. Connect and push:
+git remote add origin https://github.com/<your-user>/ai-operations-center.git
+git push -u origin master
+```
+
+GitHub asks you to sign in on the first push (browser window or a personal access token). Day-to-day work happens on `master`.
 
 ### Everyday commands
 
@@ -179,7 +203,7 @@ Everything is set through backend environment variables in `./.env` (template: `
 | `ANTHROPIC_API_KEY` | – | Enables `anthropic` (text, JSON, tools). |
 | `OPENAI_API_KEY` | – | Enables `openai` (text, JSON, tools). `OPENAI_BASE_URL` points it at any Chat Completions compatible server. |
 | `OLLAMA_MODELS` | `llama3.2:3b dolphin3 huihui_ai/dolphin3-abliterated:8b hf.co/bartowski/L3-8B-Stheno-v3.2-GGUF:Q4_K_M` | Space-separated models downloaded automatically by `ollama-pull`. |
-| `OLLAMA_BASE_URL` | `http://ollama:11434` | The bundled Ollama service (text and JSON, no tools). `OLLAMA_KEEP_ALIVE` (30m) and `OLLAMA_NUM_PARALLEL` (2) tune it. |
+| `OLLAMA_BASE_URL` | `http://ollama:11434` | The bundled Ollama service (text, JSON, and tools for models that support them). `OLLAMA_KEEP_ALIVE` (30m) and `OLLAMA_NUM_PARALLEL` (2) tune it. |
 | `OLLAMA_NUM_CTX` | `16384` | Context window (tokens) requested per call, capped at each model's trained maximum (Stheno: 8192). Ollama's own default, 4096, silently drops the start of longer prompts. The `ollama` service runs with `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0` so a 16k window fits in about 8 GB. |
 | `ORCHESTRATOR_MAX_CONCURRENCY` | 3 | Default tasks run at once (1–10, overridable per execution). |
 | `ORCHESTRATOR_TASK_TIMEOUT_SECONDS` | 300 | Per task, including its tool calls. |
@@ -340,7 +364,7 @@ providers/{mock,anthropic,openai,ollama}.py   each translates GenerateRequest �
 | `mock` | Working. Echoes the last user message, counts tokens by words. No network, no cost. | none |
 | `anthropic` | **Working.** Real calls to the Claude Messages API. See [Anthropic (Claude)](#anthropic-claude). | `ANTHROPIC_API_KEY` |
 | `openai` | **Working.** Chat Completions: text, JSON mode (`json_object`), function tools (one call at a time). Tested with mocked HTTP only. | `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` |
-| `ollama` | **Working.** `/api/chat` with `format: json`; text only (no tools). Lists installed models via `/api/tags`. Tested with mocked HTTP only. | `OLLAMA_BASE_URL` |
+| `ollama` | **Working.** `/api/chat` with `format: json`; tool calling for models whose `/api/show` capabilities include `tools` (checked per model, cached; others run text-only). With tools offered, JSON mode is off, because it blocks tool calls. Lists installed models via `/api/tags`. | `OLLAMA_BASE_URL` |
 
 Missing keys return **503** `provider_not_configured`; an unreachable server returns **503** `provider_unavailable`. `mock` is a demo/testing provider: its answers are fixed and it never calls tools.
 

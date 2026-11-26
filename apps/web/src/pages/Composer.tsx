@@ -184,7 +184,7 @@ export function Composer({ project, layout = 'split' }: { project?: ProjectSumma
             <p className="muted small">Timeouts and tool-call limits are server settings (see Settings).</p>
           </details>
 
-          <ProviderNotes provider={provider} forAgents />
+          <ProviderNotes provider={provider} forAgents model={choice.model} />
           {error && <ErrorBox error={error} title="Request failed" />}
 
           <div className="form-actions">

@@ -77,6 +77,7 @@ class ProviderInfo(BaseModel):
     suggested_models: list[str]
     installed_models: list[str] | None = None  # Ollama only, when reachable
     context_windows: dict[str, int] | None = None  # tokens per call, per installed model (Ollama)
+    tool_models: list[str] | None = None  # installed models that take tools (Ollama: per model)
     reachable: bool | None = None  # Ollama only
     required_env: list[str]
     notes: str
@@ -107,5 +108,6 @@ async def list_providers(
             info.configured = installed is not None
             if installed:
                 info.context_windows = {m: await gateway.context_window(name, m) or 0 for m in installed}
+                info.tool_models = [m for m in installed if await gateway.tools_supported(name, m)]
         infos.append(info)
     return infos

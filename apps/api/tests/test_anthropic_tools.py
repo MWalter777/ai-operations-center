@@ -188,7 +188,7 @@ async def test_malformed_tool_calls_are_rejected(block, stop_reason, tools, matc
 # --- unsupported providers -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("unsupported", [MockProvider(), OllamaProvider()])
+@pytest.mark.parametrize("unsupported", [MockProvider()])  # Ollama: per model, see test_openai_ollama.py
 async def test_providers_without_tool_support_fail_clearly(unsupported):
     registry = ProviderRegistry()
     registry.register(unsupported)

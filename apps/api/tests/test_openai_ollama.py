@@ -206,8 +206,67 @@ async def test_ollama_list_models():
     assert await ollama(Recorder(exc=httpx.ConnectError("x"))).list_models() is None
 
 
-async def test_ollama_rejects_tools_at_the_gateway():
-    registry = ProviderRegistry()
-    registry.register(ollama(Recorder(httpx.Response(200, json={}))))
-    with pytest.raises(ProviderCapabilityError):
-        await ModelGateway(registry).generate(request("ollama", tools=[TOOL]))
+def ollama_with(show, chat):
+    """Ollama double: /api/show answers ``show``, /api/chat answers ``chat`` (a list consumed in order)."""
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        if req.url.path == "/api/show":
+            return httpx.Response(200, json=show)
+        return httpx.Response(200, json=chat.pop(0))
+    return OllamaProvider(base_url="http://ollama:11434", transport=httpx.MockTransport(handler)), seen
+
+
+async def test_ollama_tool_support_is_per_model():
+    with_tools, _ = ollama_with({"capabilities": ["completion", "tools"]}, [])
+    without, _ = ollama_with({"capabilities": ["completion"]}, [])
+    old_server, _ = ollama_with({"model_info": {}}, [])
+    for provider, expected in ((with_tools, True), (without, False), (old_server, False)):
+        registry = ProviderRegistry()
+        registry.register(provider)
+        assert await ModelGateway(registry).tools_supported("ollama", "m") is expected
+    unreachable = ollama(Recorder(exc=httpx.ConnectError("refused")))
+    assert await unreachable.model_supports_tools("m") is False
+
+
+async def test_ollama_tool_calls_round_trip():
+    provider, seen = ollama_with({"capabilities": ["tools"]}, [
+        {"message": {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "write_file", "arguments": {"path": "a.txt", "content": "hi"}}},
+            {"function": {"name": "read_file", "arguments": '{"path": "b.txt"}'}},  # JSON string variant
+        ]}, "done_reason": "stop"},
+        {"message": {"role": "assistant", "content": '{"status": "completed", "summary": "s", "output": "o"}'},
+         "done_reason": "stop"},
+    ])
+    first = await provider.generate(request("ollama", tools=[TOOL], response_format=ResponseFormat.JSON))
+    assert [(c.id, c.name, c.arguments) for c in first.tool_calls] == [
+        ("call_0", "write_file", {"path": "a.txt", "content": "hi"}),
+        ("call_1", "read_file", {"path": "b.txt"}),
+    ]
+    assert first.finish_reason == "tool_calls" and first.content == ""
+    body = json.loads(next(r for r in seen if r.url.path == "/api/chat").content)
+    assert body["tools"][0]["function"]["name"] == TOOL.name and "format" not in body  # no JSON mode with tools
+
+    followup = GenerateRequest(provider="ollama", model="m", tools=[TOOL], messages=[
+        Message(role=Role.USER, content="go"),
+        first.assistant_message(),
+        Message(role=Role.TOOL, tool_results=[ToolResult(tool_call_id="call_0", content='{"ok": true}'),
+                                              ToolResult(tool_call_id="call_1", content="text")]),
+    ])
+    final = await provider.generate(followup)
+    assert final.tool_calls == [] and "completed" in final.content
+    sent = json.loads([r for r in seen if r.url.path == "/api/chat"][-1].content)["messages"]
+    assert sent[1]["tool_calls"][0]["function"] == {"name": "write_file", "arguments": {"path": "a.txt", "content": "hi"}}
+    assert [(m["role"], m["tool_name"]) for m in sent[2:]] == [("tool", "write_file"), ("tool", "read_file")]
+
+
+async def test_ollama_malformed_tool_calls_are_rejected():
+    for bad in ([{"function": {"arguments": {}}}], [{"function": {"name": "x", "arguments": "{nope"}}],
+                [{"function": {"name": "x", "arguments": [1]}}], "nope"):
+        provider, _ = ollama_with({}, [{"message": {"content": "", "tool_calls": bad}}])
+        with pytest.raises(ProviderInvalidResponseError):
+            await provider.generate(request("ollama", tools=[TOOL]))
+    provider, _ = ollama_with({}, [{"message": {"content": "", "tool_calls": [{"function": {"name": "x"}}]}}])
+    with pytest.raises(ProviderInvalidResponseError, match="no tools were offered"):
+        await provider.generate(request("ollama"))

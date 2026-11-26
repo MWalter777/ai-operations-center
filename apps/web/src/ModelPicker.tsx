@@ -91,7 +91,15 @@ export function ModelPicker({
 }
 
 /** Plain-language warnings about the chosen provider. */
-export function ProviderNotes({ provider, forAgents }: { provider: ProviderInfo | undefined; forAgents: boolean }) {
+export function ProviderNotes({
+  provider,
+  forAgents,
+  model,
+}: {
+  provider: ProviderInfo | undefined
+  forAgents: boolean
+  model?: string
+}) {
   if (!provider) return null
   const state = providerState(provider)
   if (provider.kind === 'demo')
@@ -121,6 +129,23 @@ export function ProviderNotes({ provider, forAgents }: { provider: ProviderInfo 
       <div className="alert alert-warn">
         <div>
           <strong>{provider.label} is unreachable.</strong> Is the <code>ollama</code> service running?
+        </div>
+      </div>
+    )
+  const toolModels = provider.tool_models
+  if (forAgents && provider.supports_tools && toolModels && model && !toolModels.includes(model))
+    return (
+      <div className="alert alert-info">
+        <div>
+          <code>{model}</code> has no tool calling: agents answer in text only. No files are written and no tests run.
+          {toolModels.length > 0 ? (
+            <>
+              {' '}
+              Pick a model that supports tools, such as <code>{toolModels[0]}</code>.
+            </>
+          ) : (
+            ' Pull a model that supports tools, such as llama3.2.'
+          )}
         </div>
       </div>
     )

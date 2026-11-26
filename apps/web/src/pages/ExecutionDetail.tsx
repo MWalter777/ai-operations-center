@@ -306,7 +306,7 @@ function TaskCard({ task, now }: { task: TaskRun; now: number }) {
               tools: {task.tools_available.length ? task.tools_available.join(', ') : 'none'}
             </span>
           </div>
-          {task.tools_note && <div className="muted small">{task.tools_note}</div>}
+          {task.tools_note && <div className="tools-note small">{task.tools_note}</div>}
           {task.error && (
             <div className="alert alert-error">
               <div>

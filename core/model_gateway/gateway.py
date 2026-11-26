@@ -16,7 +16,23 @@ class ModelGateway:
         self.registry = registry
 
     def supports_tools(self, provider: str) -> bool:
+        """Whether the provider can do tool calling at all (some only for some models)."""
         return bool(getattr(self.registry.get(provider), "supports_tools", False))
+
+    async def tools_supported(self, provider: str, model: str) -> bool:
+        """Whether this provider *and model* take tools. Providers whose support
+        depends on the model (Ollama) implement ``model_supports_tools``."""
+        impl = self.registry.get(provider)
+        if not getattr(impl, "supports_tools", False):
+            return False
+        check = getattr(impl, "model_supports_tools", None)
+        if check is None:
+            return True
+        try:
+            return bool(await check(model))
+        except Exception:  # a capability lookup must never break a request
+            logger.warning("Could not read the tool support of %s/%s", provider, model)
+            return False
 
     async def context_window(self, provider: str, model: str) -> int | None:
         """Tokens a model reads per call, when the provider knows it (local models).

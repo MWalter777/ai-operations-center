@@ -153,6 +153,29 @@ Respond with a single JSON object and nothing else:
 - output: your full result. Markdown is allowed inside the string."""
 
 
+def _call_brief(arguments: dict) -> str:
+    """Tool arguments for a summary line: paths and short values, never file contents."""
+    parts = []
+    for key, value in arguments.items():
+        if key == "content":
+            parts.append(f"content=<{len(str(value))} chars>")
+        else:
+            parts.append(f"{key}={str(value)[:80]}")
+    return ", ".join(parts)
+
+
+def repair_prompt(task: AgentTask, error: str) -> str:
+    """Second chance after an unusable final answer: the error, and the exact shape."""
+    return (
+        f"Your task ({task.id}): {task.title}\n"
+        f"Your last reply could not be used: {error}\n"
+        "Do not call any tools now. Reply with only this JSON object and nothing else, "
+        "with every field filled in:\n"
+        '{"status": "completed" | "failed", "summary": "one or two sentences", '
+        '"output": "your full result (for files you wrote, list them and what they contain)"}'
+    )
+
+
 class BaseAgent:
     """One implementation shared by all specialists.
 
@@ -231,7 +254,7 @@ class BaseAgent:
         """
         trace = trace if trace is not None else AgentTrace()
         definitions = tools.definitions() if tools is not None else []
-        if definitions and not gateway.supports_tools(settings.provider):
+        if definitions and not await gateway.tools_supported(settings.provider, settings.model):
             definitions = []  # text-only for this provider; the engine records it
         messages = [
             Message(role=Role.SYSTEM, content=self.system_prompt([d.name for d in definitions], max_tool_calls)),
@@ -273,7 +296,43 @@ class BaseAgent:
                 calls_made += 1
             messages.append(Message(role=Role.TOOL, tool_results=results))
 
-        answer = self._parse_answer(response.content)
+        try:
+            answer = self._parse_answer(response.content)
+        except AgentResponseError as exc:
+            # One repair turn: small (local) models often answer in prose or drop a field.
+            # Sent without tools (so providers can enforce JSON output, e.g. Ollama's
+            # format=json), with the tool calls already made summarized as text.
+            done = [c for m in messages for c in m.tool_calls]
+            made = (
+                "Tool calls you already made (they ran; do not repeat them): "
+                + "; ".join(f"{c.name}({_call_brief(c.arguments)})" for c in done)
+                if done
+                else ""
+            )
+            repair_messages = [
+                messages[0],
+                messages[1],
+                Message(role=Role.ASSISTANT, content=response.content or "(no text)"),
+                Message(role=Role.USER, content="\n".join(p for p in (made, repair_prompt(task, str(exc))) if p)),
+            ]
+            response = await gateway.generate(
+                GenerateRequest(
+                    provider=settings.provider,
+                    model=settings.model,
+                    messages=repair_messages,
+                    temperature=settings.temperature,
+                    max_tokens=settings.max_tokens,
+                    response_format=ResponseFormat.JSON,
+                )
+            )
+            trace.usage = Usage(
+                input_tokens=trace.usage.input_tokens + response.usage.input_tokens,
+                output_tokens=trace.usage.output_tokens + response.usage.output_tokens,
+            )
+            trace.model_calls += 1
+            if response.tool_calls:
+                raise AgentResponseError(f"{exc} The repair reply asked for a tool call instead.") from None
+            answer = self._parse_answer(response.content)
         return AgentResult(
             status=answer.status,
             summary=answer.summary.strip(),

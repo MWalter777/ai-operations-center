@@ -223,6 +223,8 @@ export interface ProviderInfo {
   installed_models: string[] | null
   /** Tokens read per call, per installed model (Ollama). */
   context_windows?: Record<string, number> | null
+  /** Installed models that support tool calling (Ollama: per model). */
+  tool_models?: string[] | null
   reachable: boolean | null
   required_env: string[]
   notes: string

@@ -536,3 +536,23 @@ def test_api_plan_endpoint_unchanged(client):
 
     assert set(data) == {"plan", "provider", "model", "usage", "attempts", "repair_attempted", "repair_succeeded"}
     assert all(t["status"] == "pending" for t in data["plan"]["tasks"])
+
+
+async def test_unusable_agent_answer_gets_one_repair_turn():
+    good = json.dumps({"status": "completed", "summary": "fixed", "output": "the result"})
+    stub = AgentStub()
+    replies = iter([json.dumps({"status": "completed", "summary": "no output field"}), good])
+    original = stub.generate
+
+    async def generate(request):
+        if "planning component" not in request.messages[0].content:
+            stub.replies["a"] = next(replies)
+        return await original(request)
+    stub.generate = generate
+    t = by_id(await run(stub, [task("a")]))
+
+    assert t["a"].status == TaskStatus.COMPLETED and t["a"].output == "the result"
+    repair = stub.calls[-1][2].messages
+    assert repair[-2].role.value == "assistant" and "no output field" in repair[-2].content
+    assert "could not be used" in repair[-1].content and "output" in repair[-1].content
+    assert len(stub.calls) == 2
