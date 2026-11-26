@@ -1,6 +1,9 @@
+import { useState } from 'react'
 import type { ProviderInfo } from './api/types'
 import { providerState } from './lib'
 import { modelsFor, rememberModel, type ModelChoice } from './prefs'
+
+const CUSTOM = '__custom__'
 
 export function ModelPicker({
   providers,
@@ -17,11 +20,16 @@ export function ModelPicker({
 }) {
   const provider = providers?.find((p) => p.name === value.provider)
   const models = modelsFor(provider)
+  // Free-text model id: chosen via "Other model…", or the current model isn't in the list
+  // (e.g. a cloud model that isn't suggested). With no list at all, only the text box shows.
+  const [editing, setEditing] = useState(false)
+  const custom = models.length === 0 || editing || (value.model !== '' && !models.includes(value.model))
   const change = (next: ModelChoice) => {
     onChange(next)
     rememberModel(next)
   }
   const chooseProvider = (name: string) => {
+    setEditing(false)
     const p = providers?.find((x) => x.name === name)
     const options = modelsFor(p)
     change({ provider: name, model: options.includes(value.model) ? value.model : (options[0] ?? '') })
@@ -42,18 +50,36 @@ export function ModelPicker({
       </label>
       <label className="field">
         {!compact && <span>Model</span>}
-        <input
-          list={`models-${value.provider}`}
-          value={value.model}
-          placeholder="model id"
-          aria-label="Model"
-          onChange={(e) => change({ provider: value.provider, model: e.target.value })}
-        />
-        <datalist id={`models-${value.provider}`}>
-          {models.map((m) => (
-            <option key={m} value={m} />
-          ))}
-        </datalist>
+        {models.length > 0 && (
+          <select
+            aria-label="Model"
+            value={custom ? CUSTOM : value.model}
+            onChange={(e) => {
+              if (e.target.value === CUSTOM) {
+                setEditing(true)
+              } else {
+                setEditing(false)
+                change({ provider: value.provider, model: e.target.value })
+              }
+            }}
+          >
+            {models.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+            <option value={CUSTOM}>{provider?.kind === 'local' ? 'Other model (pull it first)…' : 'Other model…'}</option>
+          </select>
+        )}
+        {custom && (
+          <input
+            value={value.model}
+            placeholder="model id"
+            aria-label="Model id"
+            autoFocus={editing}
+            onChange={(e) => change({ provider: value.provider, model: e.target.value })}
+          />
+        )}
         {showErrors && !value.model.trim() && <span className="bad small">Enter a model id.</span>}
       </label>
     </div>

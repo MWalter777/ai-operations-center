@@ -1550,3 +1550,9 @@ pre.report {
 .warn {
   color: var(--warn);
 }
+
+/* model picker: "Other model" text box beside the dropdown in the compact header */
+.picker.compact .field {
+  flex-direction: row;
+  gap: 6px;
+}
